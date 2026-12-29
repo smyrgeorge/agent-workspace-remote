@@ -46,7 +46,8 @@ asked, and the issue stays where it is:
 
 - no machine has the label, none can be reached, or you refused the one there is;
 - the connection was lost for more than 5 minutes, or bash isn't there (all of these are exit status 125);
-- the command took longer than the machine's [`timeout_minutes`](run.md#its-time-limit) (124).
+- the command took longer than the machine's [`timeout_minutes`](run.md#its-time-limit) (124);
+- you cancelled its job in [the machines' pane](machines-pane.md#its-jobs) (130).
 
 `Try again` runs the step again. The command never runs on your computer instead.
 
