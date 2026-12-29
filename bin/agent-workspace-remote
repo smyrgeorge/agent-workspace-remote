@@ -738,7 +738,8 @@ release() {
   beat=""
   exec 9>&-
   [ -n "$holder" ] || return 0
-  while kill -0 "$holder" 2>/dev/null && [ "$polls" -lt 100 ]; do
+  # Without the copy yet, it goes on waiting for it there, and ends then.
+  while [ -n "$ticket" ] && kill -0 "$holder" 2>/dev/null && [ "$polls" -lt 100 ]; do
     sleep 0.05
     polls=$((polls + 1))
   done

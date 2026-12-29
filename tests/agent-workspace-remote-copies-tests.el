@@ -114,6 +114,15 @@ It has the files as they are once it has the copy."
       (agent-workspace-remote-test-wait
        (lambda () (string-match-p "waiting for another job" (agent-workspace-remote-test-command-err next)))
        "The next one didn't wait")
+      ;; One interrupted while it waits ends at once, and keeps no place.
+      (let ((interrupted (agent-workspace-remote-test-run--start machine dir "--" "true")))
+        (agent-workspace-remote-test-wait
+         (lambda () (string-match-p "waiting for another job" (agent-workspace-remote-test-command-err interrupted)))
+         "The interrupted one didn't wait")
+        (let ((start (float-time)))
+          (signal-process interrupted 'TERM)
+          (should (equal (plist-get (agent-workspace-remote-test-command-end interrupted) :status) 130))
+          (should (< (- (float-time) start) 4))))
       ;; Longer than a connection without its command takes to end.
       (sleep-for 6)
       (should (process-live-p next))
