@@ -196,6 +196,22 @@ Asked again once the entry changes; refused, it ends with 125."
         (should-not (agent-workspace-remote-test-request--connected ssh))
         (should-not (agent-workspace-remote-test-request--ran-p project))))))
 
+(ert-deftest agent-workspace-remote-request/by-its-name ()
+  "`send --machine' takes that one alone, whatever its labels, once trusted."
+  (let ((project (agent-workspace-remote-test-project
+                  '(:one (:host "host-one" :labels ["heavy"]) :two (:host "host-two"))))
+        (ssh (agent-workspace-remote-test-machine-ssh)))
+    (cl-flet ((fails (why name)
+                (let ((run (agent-workspace-remote-test-command (plist-get ssh :path) project "send" "--machine" name)))
+                  (agent-workspace-remote-test-ends run 125 why))))
+      (fails "lists no machine three; it lists one, two$" "three")
+      (fails "the machine two isn't trusted for .* yet" "two")
+      (should-not (agent-workspace-remote-test-request--connected ssh))
+      (agent-workspace-remote-test-trust project "one")
+      (agent-workspace-remote-test-trust project "two")
+      (fails "two can't be reached over SSH; nothing was sent" "two")
+      (should (equal (agent-workspace-remote-test-request--connected ssh) '("host-two"))))))
+
 (ert-deftest agent-workspace-remote-request/nobody-left-to-answer ()
   "The crew closed while a job waits: it ends, saying so."
   (let ((project (agent-workspace-remote-test-project '(:one (:host "host-one" :labels ["heavy"]))))

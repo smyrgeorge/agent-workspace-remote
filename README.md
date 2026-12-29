@@ -39,6 +39,9 @@ A crew's flow runs a merge's suite, or a step's command, on a machine with `runs
 A program that's talked to, as a coding agent is, runs on a machine with its input and output here, through a dropped
 connection ([Running an agent on another machine](docs/agent.md)).
 
+A worktree goes to a machine with its branch, its commits and its uncommitted changes, in a clone there where git works,
+and what changed there comes back the same way ([An agent's worktree on another machine](docs/worktree.md)).
+
 **Planned:** a crew's agents working on a machine.
 
 ## Requirements
@@ -47,7 +50,7 @@ connection ([Running an agent on another machine](docs/agent.md)).
 - [Agent workspace](https://github.com/smyrgeorge/agent-workspace) and [Agent UI](https://github.com/smyrgeorge/agent-ui),
   not on MELPA yet: install them from GitHub first.
 - For the command: your Emacs with its server running (`M-x server-start`), bash, `git`, `rsync` and `ssh` here, `sh`,
-  `rsync` and `ps` on the machine.
+  `rsync` and `ps` on the machine, and `git` for a worktree there.
 
 ## Install
 
@@ -101,6 +104,7 @@ machines](docs/machines.md), then trust each with `M-x agent-workspace-remote-tr
 - [The machines' pane](docs/machines-pane.md)
 - [Running a command on another machine](docs/run.md)
 - [Running an agent on another machine](docs/agent.md)
+- [An agent's worktree on another machine](docs/worktree.md)
 - [A crew's flows on another machine](docs/flows.md)
 
 ## Development

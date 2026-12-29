@@ -37,6 +37,8 @@
 ;;        its name, its host, its `timeout_minutes' (empty: none), its
 ;;        `max_jobs', then each path that the project's `send' names, a line
 ;;        each.
+;;   named PROJECT-DIR NAME
+;;        The machine NAME, trusted, as `machine' has it.
 ;;   others PROJECT-DIR LABEL TRIED...
 ;;        The machines with LABEL that aren't one of TRIED, if any, a line
 ;;        each: its name, its host, "trusted" or "not-trusted", its `max_jobs'
@@ -152,13 +154,18 @@ NAME empty: of each."
       (agent-workspace-remote--request-fail "%s lists no machine in its crew.json (settings.remote.machines)"
                                             (directory-file-name project)))
     (unless checked
-      (agent-workspace-remote--request-fail
-       "%s lists no machine %s; it lists %s" (directory-file-name project) name
-       (mapconcat (lambda (machine) (plist-get machine :name)) machines ", ")))
+      (agent-workspace-remote--request-fail "%s" (agent-workspace-remote--not-listed project machines name)))
     (apply #'agent-workspace-remote--write dir "reply" "ok"
            (string-join (agent-workspace-remote--needs project) " ")
            (agent-workspace-remote--machine-lines project checked))
     t))
+
+(defun agent-workspace-remote--not-listed (project machines name)
+  "That PROJECT's MACHINES have none called NAME, in words."
+  (if machines
+      (format "%s lists no machine %s; it lists %s" (directory-file-name project) name
+              (mapconcat (lambda (machine) (plist-get machine :name)) machines ", "))
+    (format "%s lists no machine in its crew.json (settings.remote.machines)" (directory-file-name project))))
 
 (defun agent-workspace-remote--no-machine (project machines label tried)
   "Why none of PROJECT's MACHINES can take a job for LABEL, TRIED not reached."
@@ -173,14 +180,17 @@ NAME empty: of each."
         (t (format "no machine has the label %s: %s lists none in its crew.json (settings.remote.machines)"
                    label (directory-file-name project)))))
 
-(defun agent-workspace-remote--request-machine (dir project label tried &optional again)
+(defun agent-workspace-remote--request-machine (dir project label tried &optional again named)
   "Answer DIR's request for a machine of PROJECT with LABEL, not in TRIED.
+NAMED non-nil: for the one of that name, whatever its labels.
 Return t, or `later': the reply comes once you've said whether you trust
 it.  AGAIN: asked again since you did, what's wrong in the list said
 already."
   (pcase-let* ((`(,machines . ,problems) (agent-workspace-remote--machines project))
-               (machine (seq-find (lambda (machine) (not (member (plist-get machine :name) tried)))
-                                  (agent-workspace-remote--labelled machines label)))
+               (machine (if named
+                            (seq-find (lambda (machine) (equal (plist-get machine :name) named)) machines)
+                          (seq-find (lambda (machine) (not (member (plist-get machine :name) tried)))
+                                    (agent-workspace-remote--labelled machines label))))
                (name (plist-get machine :name))
                ;; Read first: wrong, it's said before you're asked anything.
                (send (agent-workspace-remote--send project)))
@@ -188,7 +198,10 @@ already."
       (apply #'agent-workspace-remote--write dir "said" problems))
     (cond
      ((not machine)
-      (agent-workspace-remote--request-fail "%s" (agent-workspace-remote--no-machine project machines label tried)))
+      (agent-workspace-remote--request-fail
+       "%s" (if named
+                (agent-workspace-remote--not-listed project machines named)
+              (agent-workspace-remote--no-machine project machines label tried))))
      ((agent-workspace-remote--trusted-p project machine)
       (apply #'agent-workspace-remote--write dir "reply" "ok" name (plist-get machine :host)
              (format "%s" (or (plist-get machine :timeout-minutes) ""))
@@ -211,7 +224,7 @@ already."
           dir (lambda ()
                 (when why (agent-workspace-remote--request-fail "%s" why))
                 ;; The list as it is by now.
-                (agent-workspace-remote--request-machine dir project label tried t)))))
+                (agent-workspace-remote--request-machine dir project label tried t named)))))
       'later))))
 
 (defun agent-workspace-remote--answer (dir function)
@@ -241,6 +254,7 @@ you've answered a question."
           (agent-workspace-remote--write dir "reply" "ok" (agent-workspace-remote--request-machines project label))
           t)
          ("machine" (agent-workspace-remote--request-machine dir project label tried))
+         ("named" (agent-workspace-remote--request-machine dir project nil nil nil label))
          ("others" (agent-workspace-remote--request-others dir project label tried))
          ("check" (agent-workspace-remote--request-check dir project label))
          ("copies" (agent-workspace-remote--request-copies dir project label))

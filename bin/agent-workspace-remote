@@ -61,6 +61,23 @@
 #                                COMMAND hasn't ended by itself. It sends no
 #                                file, waits for no place, and has no time
 #                                limit.
+#   agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR]
+#                                [--send PATH]... [--project DIR]
+#                                DIR's worktree (default: this folder's) made
+#                                the same on the machine, in a clone of its
+#                                project there: its branch, commits, what's
+#                                staged, uncommitted changes, new files and
+#                                deletions; the main branch too. From then on
+#                                the machine has the files: work on them there.
+#                                It prints MACHINE:FOLDER, where they are.
+#                                Refused, with 1, while the machine has work
+#                                that isn't back.
+#   agent-workspace-remote bring [--folder DIR] [--project DIR]
+#                                What changed there brought back the same way.
+#                                Refused, with 1, when something changed here
+#                                since it was sent. What git ignores stays there.
+#                                Both can be run again after a failure: nothing
+#                                is lost (docs/worktree.md).
 #   agent-workspace-remote machines [--on LABEL] [--project DIR]
 #                                The project's machines (those with LABEL) as
 #                                JSON: {"project", "machines": [{"name",
@@ -106,13 +123,14 @@
 # not brought back though COMMAND ended with 0, the connection lost for good),
 # said on stderr. COMMAND never runs here instead.
 # check's: 0 nothing is missing, 1 something is, 125 a machine wasn't checked.
+# send's and bring's: 0 done, 1 refused, nothing changed, 125 it failed.
 # machines --copies, --jobs: 125 when a machine's couldn't be listed.
 #
 # The connection to a machine is shared by all these commands, and closes
 # once unused for 5 minutes.
 #
 # Your Emacs runs, with its server (M-x server-start) and this package loaded.
-# A machine needs sh, rsync and ps. The copy is kept there for the next run,
+# A machine needs sh, rsync and ps, and git for send. The copy is kept there for the next run,
 # in ~/.cache/agent-workspace-remote/: only what changed is sent again, and
 # what a build made in it stays. Once DIR is gone, the next run on that
 # machine removes its copy.
@@ -349,9 +367,8 @@ also_send() {  # also_send PATH: PATH's files into $tmp/followed.all, out of $tm
   mv -f "$tmp/kept" "$tmp/plain"
 }
 
-files_to_send() {  # $tmp/plain, $tmp/dangling, $tmp/followed, and $tmp/new, the names of all three
+named_to_send() {  # what --send and the project's crew.json name into $tmp/followed, out of $tmp/plain
   local path named by=--send
-  plain "$folder" "" 3>"$tmp/plain" 4>"$tmp/dangling"
   : >"$tmp/followed.all"
   for path in ${send[@]+"${send[@]}"}; do
     also_send "$path"
@@ -366,6 +383,11 @@ files_to_send() {  # $tmp/plain, $tmp/dangling, $tmp/followed, and $tmp/new, the
     fi
   done <"$tmp/project-send"
   sort -u "$tmp/followed.all" >"$tmp/followed"
+}
+
+files_to_send() {  # $tmp/plain, $tmp/dangling, $tmp/followed, and $tmp/new, the names of all three
+  plain "$folder" "" 3>"$tmp/plain" 4>"$tmp/dangling"
+  named_to_send
   { cat "$tmp/plain" "$tmp/followed"; awk 'NR % 2' "$tmp/dangling"; } | sort -u >"$tmp/new"
 }
 
@@ -451,7 +473,7 @@ project_is() {  # project_is DIR: --project's, else the one whose machines count
 
 new_tmp() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-workspace-remote.XXXXXXXXXX") || fail "no temp folder"
-  trap 'unwatch; unstream; release; rm -rf "$tmp"' EXIT
+  trap 'unwatch; unstream; release; unlock; rm -rf "$tmp"' EXIT
   trap interrupted INT TERM HUP
 }
 
@@ -611,9 +633,8 @@ copy_name() {  # copy_name FOLDER: the name of its copy, the same each time
 }
 
 assigned() {  # assigned NAME VALUE: NAME=VALUE for sh
-  local value
-  value=$(quoted "$2")
-  printf '%s=%s\n' "$1" "${value# }"
+  local q="'\\''"
+  printf "%s='%s'\n" "$1" "${2//\'/$q}"
 }
 
 # What each script starts with.
@@ -737,6 +758,24 @@ ticket_read() {
 EOS
 }
 
+# This computer's copies, and its clones and their worktrees, for it to say which
+# are of a folder that's gone: "RUN copy NAME" and the folder, a line each, NAME
+# from ~/$root. "RUN left": the removal of one was cut short.
+list_copies_script() {
+  cat <<'EOS'
+list_copies() {
+  for other in "$root"/* "$root"/clones/* "$root"/clones/*/worktrees/*; do
+    ours "$other" && [ -f "$other/folder" ] || continue
+    { IFS= read -r of; IFS= read -r path; } <"$other/folder"
+    [ "$of" != "$computer" ] || printf '%s copy %s\n%s\n' "$run" "${other#"$root/"}" "$path"
+  done
+  for other in "$root"/.gone-*; do
+    ! ours "$other" || echo "$run left"
+  done
+}
+EOS
+}
+
 # A place on the machine waited for, then the copy's folder made, or known by
 # its marker as made here before, and the copy waited for. Both are kept until
 # this script's input ends. It does a step for each line that it reads, so one
@@ -760,6 +799,7 @@ lock_script() {
   assigned agent "$agent"
   assigned limit "$limit"
   tickets_script
+  list_copies_script
   cat <<'EOS'
 made() {
   if [ -L "$copy" ] || { [ -e "$copy" ] && ! ours "$copy"; }; then
@@ -868,15 +908,7 @@ get_copy() {
     return 1
   }
   printf '%s\n%s\n' "$computer" "$folder" >"$copy/folder" || say "~/$copy can't be written"
-  # This computer's copies, for it to say which are of a folder that's gone.
-  for other in "$root"/*; do
-    ours "$other" && [ -f "$other/folder" ] || continue
-    { IFS= read -r of; IFS= read -r path; } <"$other/folder"
-    [ "$of" != "$computer" ] || printf '%s copy %s\n%s\n' "$run" "${other##*/}" "$path"
-  done
-  for other in "$root"/.gone-*; do
-    ! ours "$other" || echo "$run left"
-  done
+  list_copies
   echo "$run ready $ticket $place $queued"
 }
 {
@@ -1087,10 +1119,9 @@ take() {
   read -r _ _ ticket place queued <<<"$line"
 }
 
-# What the last run sent and this one doesn't, deleted; the links that lead
-# nowhere made.
-prepare_script() {
-  start_script
+# For a script that's in the files' folder: gone FILE, link FILE TARGET, and
+# links, those it reads, a line for each of the two.
+gone_script() {
   cat <<'EOS'
 # Status 1: $1 is still there. In a folder that can't be entered, no test
 # tells whether it is, and rm fails.
@@ -1116,6 +1147,20 @@ link() {
   case $1 in */*) mkdir -p "./${1%/*}" ;; esac
   rm -rf "./$1" && ln -s "$2" "./$1"
 }
+links() {
+  while IFS= read -r file && IFS= read -r target; do
+    link "$file" "$target" || say "the link $file can't be made"
+  done
+}
+EOS
+}
+
+# What the last run sent and this one doesn't, deleted; the links that lead
+# nowhere made.
+prepare_script() {
+  start_script
+  gone_script
+  cat <<'EOS'
 main() {
   cd || say "no home folder there"
   mine
@@ -1128,11 +1173,6 @@ main() {
     gone "$file" || say "$file, no longer sent, can't be deleted from ~/$copy/files"
   done <../old
   mv -f ../new ../sent && rm -f ../old || say "~/$copy can't be written"
-}
-links() {
-  while IFS= read -r file && IFS= read -r target; do
-    link "$file" "$target" || say "the link $file can't be made"
-  done
 }
 {
 main <<'/'
@@ -1153,7 +1193,19 @@ send_files() {
   # --from0 or not, and leaves it out without a word.
   sed 's|^|./|' "$list" | tr '\n' '\0' |
     rsync "$@" -ptz --force --from0 --files-from=- -e "${SSH[*]}" "$folder/" "$host:$copy/files/" ||
-    fail "$machine: the files couldn't be sent (rsync's exit status: ${PIPESTATUS[2]}); the command didn't run"
+    fail "$machine: the files couldn't be sent (rsync's exit status: ${PIPESTATUS[2]}); $not_sent"
+}
+
+send_followed() {  # $tmp/followed there: what's behind its links, not they
+  local file
+  # --checksum: by its size and its time, in seconds, a file written twice
+  # within one looks the same. A link sent as its file is always sent: macOS's
+  # rsync can't read it for its checksum.
+  while IFS= read -r file; do
+    if [ -L "$folder/$file" ]; then printf '%s\n' "$file" >&3; else printf '%s\n' "$file" >&4; fi
+  done <"$tmp/followed" 3>"$tmp/followed.links" 4>"$tmp/followed.files"
+  send_files "$tmp/followed.files" -L --checksum
+  send_files "$tmp/followed.links" -L --ignore-times
 }
 
 # ====== THE JOB ======
@@ -2060,20 +2112,22 @@ leads_in() {
   case /$to/ in */../*) return 1 ;; esac
 }
 
+# What came is in $got, until it's in the folder.
+
 not_placed() {  # not_placed PATH WHY: left out of what's put in the folder, said
-  rm -rf "$tmp/got/$1"
+  rm -rf "${got:?}/$1"
   printf 'agent-workspace-remote: not brought back, %s: %s\n' "$1" "$2" | plain_text >&2
 }
 
-place_files() {  # what's in $tmp/got into $folder, but what would lead out of it
+sift() {  # what would lead out of $folder left out of $got; the rest in $tmp/arrived, a NUL after each
   local entry path here
   # Folders first: one that can't be read would hide what's in it.
-  find "$tmp/got" -type d -exec chmod u+rwx {} \;
-  find "$tmp/got" -print0 >"$tmp/arrived"
+  find "$got" -type d -exec chmod u+rwx {} \;
+  find "$got" -print0 >"$tmp/arrived"
   while IFS= read -r -d '' entry; do
-    [ "$entry" != "$tmp/got" ] || continue
+    [ "$entry" != "$got" ] || continue
     [ -e "$entry" ] || [ -L "$entry" ] || continue
-    path=${entry#"$tmp/got/"}
+    path=${entry#"$got/"}
     here=$folder/$path
     case ${path##*/} in
       # On macOS .GIT is .git.
@@ -2091,7 +2145,11 @@ place_files() {  # what's in $tmp/got into $folder, but what would lead out of i
       not_placed "$path" "it's a folder here, and none there"
     fi
   done <"$tmp/arrived"
-  [ -d "$folder" ] && rsync -rl --ignore-times "$tmp/got/" "$folder/"
+}
+
+place_files() {  # what's in $got into $folder, but what would lead out of it
+  sift
+  [ -d "$folder" ] && rsync -rl --ignore-times "$got/" "$folder/"
 }
 
 get_files() {  # --get's, from the copy into $folder. Status 1: they aren't all here
@@ -2102,10 +2160,960 @@ get_files() {  # --get's, from the copy into $folder. Status 1: they aren't all 
     printf './%s\0' "${get[$((number - 1))]}"
   done < <(sed -n "s/^$run get \([0-9][0-9]*\)\$/\1/p" "$tmp/there") >"$tmp/get-names"
   [ -s "$tmp/get-names" ] || return 0
-  mkdir "$tmp/got" || return 1
-  rsync -rl --from0 --files-from=- -e "${SSH[*]}" "$host:$copy/files/" "$tmp/got/" <"$tmp/get-names" || status=1
+  got=$tmp/got
+  mkdir "$got" || return 1
+  rsync -rl --from0 --files-from=- -e "${SSH[*]}" "$host:$copy/files/" "$got/" <"$tmp/get-names" || status=1
   place_files || status=1
   return "$status"
+}
+
+# ====== AN AGENT'S WORKTREE ======
+
+# ~/$root/clones/ has a clone for each project of each computer, a folder with
+# our marker, `folder' and `jobs/' as a copy has them, and in it:
+#   git/                     the clone, bare
+#   exclude                  what git ignores here beside the .gitignore files
+#   worktrees/NAME/          a worktree of it for each of the project's here, NAME,
+#                            the marker, `folder', `jobs/' and `sent' (what --send
+#                            named) as a copy's, and
+#     files/                 the worktree itself
+#     state                  how it was once the last sync ended, either way:
+#                            what differs from it is work that isn't back
+#     receiving              files are being sent: this computer has them still
+#     detached               the branch it was on, taken by another worktree
+#     index, work/, looked*  ours, to see what changed
+#
+# Here, agent-workspace-remote/ in the worktree's own git folder, which goes
+# with the worktree, has:
+#   now/machine, now/owner   the last machine, and who has the files: it, or "here"
+#   now/here, now/there      how each side was once the last sync ended
+#   now/left                 what wasn't brought back, a name a line
+#   coming                   what's being put here, until it all is: a sync cut
+#                            off halfway leaves files that nobody changed here
+#   index, got/, lock/       ours, to see what changed, for what comes, and
+#                            for one sync at a time
+#
+# A side's state is the same text on both when they have the same:
+#   branch refs/heads/NAME   nothing after it on no branch
+#   head COMMIT
+#   index TREE               what's staged
+#   busy WHAT                a merge or a rebase under way, else nothing after it
+#   file MODE SHA PATH       each file that isn't as the commit has it, sorted: its
+#                            mode for git and its bytes' hash; "- -" for one that
+#                            isn't there, "repository -" for another one's folder
+#
+# Git carries the commits and what's staged: one commit made for the sync, its
+# parent the worktree's, its tree what's staged. rsync carries the files.
+clones=$root/clones
+
+# What both sides run. $files: the worktree; $keep: our folder for it; $work: a
+# folder for lists, made anew; $objects: a git folder, for the kind of its hashes.
+tree_script() {
+  cat <<'EOS'
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+GIT_OPTIONAL_LOCKS=0; export GIT_OPTIONAL_LOCKS
+# No hook, nor a program that watches files: a sync runs nobody's code.
+g() { git -C "$files" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.auto=0 "$@"; }
+gi() { (GIT_INDEX_FILE=$keep/index; export GIT_INDEX_FILE; g "$@"); }  # with an index of ours
+hashed() { git --git-dir="$objects" hash-object "$@"; }
+# names FILE COMMAND...: the names that COMMAND lists, a NUL after each, into
+# FILE, a line each, sorted.
+names() {
+  to=$1
+  shift
+  "$@" >"$work/listed" 2>"$work/errors" || { cat "$work/errors" >&2; say "git can't list the files"; }
+  # A process takes its time on a busy computer: none for the usual nothing.
+  [ -s "$work/listed" ] || [ -s "$work/errors" ] || { : >"$to"; return 0; }
+  if grep -q -e 'Permission denied' -e 'Operation not permitted' "$work/errors"; then
+    cat "$work/errors" >&2
+    say "a file or a folder can't be read"
+  fi
+  [ "$(tr -dc '\n' <"$work/listed" | wc -c)" -eq 0 ] || say "a file's name has a newline: it can't be synced"
+  tr '\0' '\n' <"$work/listed" | sort -u >"$to"
+}
+# entries NAMES FILE: the lines, without "file", of those in this folder into
+# FILE, and into FILE.links each link and where it leads, a line each.
+entries() {
+  : >"$2.links"
+  while IFS= read -r path; do
+    case $path in */) printf 'repository - %s\n' "$path" >&4; continue ;; esac
+    if ! inside "$path"; then
+      printf '%s\n' "- - $path" >&4
+    elif [ -L "./$path" ]; then
+      # readlink ends it with a newline; a "." keeps those of its own.
+      target=$(readlink "./$path"; echo .)
+      target=${target%??}
+      case $target in *"
+"*) say "$path is a link to a name with a newline: it can't be synced" ;; esac
+      printf '%s\n%s\n' "$path" "$target" >>"$2.links"
+      printf '%s\n' "120000 $(printf %s "$target" | hashed --stdin) $path" >&4
+    elif [ -f "./$path" ]; then
+      if [ -x "./$path" ]; then echo 100755; else echo 100644; fi >&5
+      printf '%s\n' "$path"
+    else
+      printf '%s\n' "- - $path" >&4
+    fi
+  done <"$1" >"$work/plain" 4>"$work/lines" 5>"$work/modes"
+  [ -s "$work/plain" ] || { sort "$work/lines" >"$2"; return 0; }
+  # ./ before each: git takes a name that starts with a quote for a quoted one.
+  sed 's|^|./|' "$work/plain" | hashed --no-filters --stdin-paths >"$work/hashes" ||
+    say "a file can't be read, or changed meanwhile: run it again"
+  paste -d ' ' "$work/modes" "$work/hashes" "$work/plain" | sort - "$work/lines" >"$2"
+}
+# state COMMIT FILE: the worktree's into FILE, its files told from COMMIT's
+# (empty: its own commit's), and its links into FILE.links.
+state() {
+  mkdir -p "$work" && cd "$files" || say "$files can't be read"
+  git_dir=$(g rev-parse --absolute-git-dir) || say "$files isn't a git worktree any more"
+  head=$(g rev-parse -q --verify 'HEAD^{commit}') || say "$files has no commit yet"
+  branch=$(g symbolic-ref -q HEAD)
+  against=${1:-$head} busy='' tree=''
+  [ ! -e "$git_dir/MERGE_HEAD" ] || busy='a merge'
+  [ ! -e "$git_dir/CHERRY_PICK_HEAD" ] || busy='a cherry-pick'
+  [ ! -e "$git_dir/REVERT_HEAD" ] || busy='a revert'
+  if [ -e "$git_dir/rebase-merge" ] || [ -e "$git_dir/rebase-apply" ]; then busy='a rebase'; fi
+  [ -n "$busy" ] || [ -z "$(g ls-files -u)" ] || busy='a conflict'
+  [ -n "$busy" ] || tree=$(g write-tree) || say "git can't tell what's staged"
+  # Our index, of COMMIT's files: the worktree's may have others. It keeps the
+  # files' times, so that only those that changed are read.
+  rm -f "$keep/index.lock"
+  [ -f "$keep/index" ] || cp "$git_dir/index" "$keep/index" 2>/dev/null
+  gi read-tree --reset "$against" 2>/dev/null || {
+    rm -f "$keep/index" "$keep/index.lock"
+    gi read-tree --reset "$against" || say "git can't read the commit $against"
+  }
+  gi update-index -q --refresh >/dev/null 2>&1
+  names "$work/changed" gi diff-files -z --name-only --ignore-submodules=all
+  names "$work/new" gi ls-files -z --others --exclude-standard
+  names "$work/staged" g diff-index -z --cached --name-only --no-renames --diff-filter=A --ignore-submodules=all "$against"
+  { gi ls-files -s -z; g ls-files -s -z; } | tr '\0' '\n' | grep '^160000 ' | cut -f 2- | sort -u >"$work/submodules"
+  sort -u "$work/changed" "$work/new" "$work/staged" | comm -23 - "$work/submodules" >"$work/names"
+  entries "$work/names" "$work/entries"
+  {
+    printf 'branch %s\nhead %s\nindex %s\nbusy %s\n' "$branch" "$head" "$tree" "$busy"
+    sed 's/^/file /' "$work/entries"
+  } >"$2"
+  mv -f "$work/entries.links" "$2.links"
+}
+# sync_commit PARENTS... TREE: the one that git carries, the same for the same.
+sync_commit() {
+  (
+    GIT_AUTHOR_NAME=sync GIT_AUTHOR_EMAIL=sync GIT_AUTHOR_DATE='1000000000 +0000'
+    GIT_COMMITTER_NAME=sync GIT_COMMITTER_EMAIL=sync GIT_COMMITTER_DATE='1000000000 +0000'
+    export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
+    g commit-tree -m sync "$@"
+  )
+}
+EOS
+}
+
+# What the scripts on the machine have for a worktree there, $copy in $clone.
+worktree_functions() {
+  tree_script
+  printf '%s\n' "$NAP"
+  cat <<'EOS'
+at_worktree() { keep=$HOME/$copy files=$HOME/$copy/files work=$HOME/$copy/work objects=$HOME/$clone/git; }
+in_ours() {  # in the home folder, no link in the way to the worktree's folder
+  cd || say "no home folder there"
+  for at in "$root" "$root/clones" "$clone" "$clone/git" "$clone/worktrees" "$copy" "$copy/files" "$copy/work"; do
+    [ ! -L "$at" ] || say "~/$at is a link, and nothing is changed through one: remove it"
+  done
+  for at in "$clone" "$copy"; do
+    [ ! -e "$at" ] || ours "$at" || say "~/$at is there and not ours: move it away"
+  done
+  at_worktree
+}
+# The worktree is there, and is the clone's: without its .git, git would take
+# a repository above it, the home folder's say.
+whole() {
+  [ -f "$files/.git" ] && [ ! -L "$files/.git" ] || return 1
+  its=$(git -C "$files" rev-parse --absolute-git-dir 2>/dev/null) && its=$(cd "$its" && pwd -P) || return 1
+  case $its in "$(cd "$objects" && pwd -P)"/worktrees/*) ;; *) return 1 ;; esac
+  git -C "$files" rev-parse -q --verify HEAD >/dev/null 2>&1
+}
+# state_there FILE: as `state', the branch that another worktree took still its own.
+state_there() {
+  whole || say "~/$copy/files isn't a worktree of the clone there any more: once nothing in it is needed, remove ~/$copy"
+  state '' "$1"
+  if [ -z "$branch" ] && [ -s "$keep/detached" ]; then
+    { echo "branch $(cat "$keep/detached")"; sed 1d "$1"; } >"$1.part" && mv -f "$1.part" "$1"
+  fi
+}
+clean() {  # it has no work that isn't back, as far as it's known there
+  [ -f "$keep/state" ] && [ ! -e "$keep/receiving" ] || return 0
+  state_there "$keep/looked"
+  cmp -s "$keep/looked" "$keep/state"
+}
+EOS
+}
+
+worktree_script() {
+  local ticket=""
+  start_script
+  assigned clone "$clone"
+  assigned ref "$their_ref"
+  worktree_functions
+}
+
+# It waits for what a sync that was killed left running, makes the clone, and
+# says how the worktree is:
+#   RUN copy NAME, and its folder    as lock_script, each of this computer's
+#   RUN fresh                        no sync to it has ended: no work is there
+#   RUN clean                        nothing changed since the last sync
+#   RUN commit COMMIT                with BACK, the one made for git to carry
+#   RUN state, the state, RUN links, its links, RUN record, the last sync's
+#   state, RUN end
+look_script() {  # look_script [BACK]
+  worktree_script
+  assigned computer "$(uname -n)"
+  assigned repository "$repository"
+  assigned format "$object_format"
+  assigned back "${1:-}"
+  assigned id "${copy##*/}"
+  list_copies_script
+  cat <<'EOS'
+settle() {
+  tries=0
+  while [ -n "$(ps -A -o args= | while IFS= read -r line; do
+    case $line in *" aw-remote-sync-$id.$run"*) ;; *" aw-remote-sync-$id."*) echo one ;; esac
+  done)" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || say "a sync of this folder that was cut off still runs there: try again in a while"
+    nap
+  done
+}
+cloned() {
+  [ ! -d "$clone" ] || return 0
+  # Its marker in it from the start, and there at once, whole. Should another
+  # sync have made it meanwhile, mv puts ours in it, where nobody looks.
+  new=$clone.$run
+  mkdir -p "$new/worktrees" "$new/jobs" && : >"$new/made-by-agent-workspace-remote" && chmod 700 "$new" &&
+    printf '%s\n%s\n' "$computer" "$repository" >"$new/folder" &&
+    git init -q --bare ${format:+"--object-format=$format"} "$new/git" &&
+    git --git-dir="$new/git" config core.logAllRefUpdates true &&
+    git --git-dir="$new/git" config receive.shallowUpdate true &&
+    mv "$new" "$clone" || say "~/$clone can't be made"
+}
+main() {
+  command -v git >/dev/null || say "no git there: install it first"
+  command -v rsync >/dev/null || say "no rsync there: install it first"
+  in_ours
+  settle
+  [ -n "$back" ] || { (umask 077; mkdir -p "$root/clones") && cloned; }
+  list_copies
+  if [ ! -f "$keep/state" ] || [ -e "$keep/receiving" ]; then
+    echo "$run fresh"
+    whole || { echo "$run end"; exit 0; }
+  fi
+  rm -f "$keep"/looked*
+  state_there "$keep/looked.$run"
+  ! cmp -s "$keep/looked.$run" "$keep/state" || echo "$run clean"
+  if [ -n "$back" ] && [ -z "$busy" ]; then
+    commit=$(sync_commit -p "$head" "$tree") && g update-ref "$ref" "$commit" || say "git can't make the sync's commit"
+    echo "$run commit $commit"
+  fi
+  echo "$run state"
+  cat "$keep/looked.$run"
+  echo "$run links"
+  cat "$keep/looked.$run.links"
+  echo "$run record"
+  [ ! -f "$keep/state" ] || cat "$keep/state"
+  echo "$run end"
+  exit 0
+}
+{ main; }
+EOS
+}
+
+# The worktree there made as the commit here, and what's not in this one any
+# more deleted. It's marked as receiving until finish_script.
+receive_script() {
+  worktree_script
+  assigned computer "$(uname -n)"
+  assigned folder "$folder"
+  assigned head_here "$head"
+  assigned sync "$sync"
+  assigned branch_here "$branch"
+  assigned main_branch "$main_branch"
+  assigned main_commit "$main_commit"
+  assigned user_name "$(git -C "$folder" config user.name)"
+  assigned user_email "$(git -C "$folder" config user.email)"
+  assigned excluded "$(ignored_here)"
+  gone_script
+  cat <<'EOS'
+cant() { say "the worktree there can't be written: $1"; }
+# git in the clone, waiting for another worktree's sync that writes there too.
+c() {
+  git --git-dir="$objects" -c core.hooksPath=/dev/null -c gc.auto=0 \
+    -c core.filesRefLockTimeout=10000 -c core.packedRefsTimeout=10000 "$@"
+}
+setting() {  # setting KEY VALUE: in the clone's config
+  tries=0
+  until [ -z "$2" ] || [ "$(c config "$1")" = "$2" ] || c config "$1" "$2" 2>/dev/null; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 25 ] || cant "git config $1"
+    nap
+  done
+}
+# release BRANCH: no other worktree there is on it, or on one whose name is in
+# its way ("a" and "a/b"). Here none is any more, as git has a branch in one
+# worktree. Status 1: one that is has work that isn't back, $other.
+release() {
+  for name in $(c for-each-ref --format='%(refname)' refs/heads); do
+    case $name/ in "$1/"*) ;; *) case $1/ in "$name/"*) ;; *) continue ;; esac ;; esac
+    for other in "$clone"/worktrees/*; do
+      ours "$other" && [ -f "$other/files/.git" ] || continue
+      [ "$(git -C "$other/files" symbolic-ref -q HEAD 2>/dev/null)" = "$name" ] || continue
+      if [ "$other" = "$copy" ]; then
+        # Ours, looked at already: only off a branch that's in the way.
+        [ "$name" != "$1" ] || continue
+      else
+        (copy=$other; at_worktree; clean) || return 1
+      fi
+      at=$(git -C "$other/files" rev-parse -q --verify HEAD) && printf '%s\n' "$name" >"$other/detached" &&
+        git -C "$other/files" -c core.hooksPath=/dev/null update-ref --no-deref HEAD "$at" || cant "~/$other"
+    done
+    [ "$name" != "$1" ] || continue
+    # An old branch in the way: its commits stay.
+    c update-ref "refs/agent-workspace-remote-old/$run/${name#refs/heads/}" "$name" && c update-ref -d "$name" ||
+      cant "the branch $name"
+  done
+}
+receive() {
+  in_ours
+  mkdir -p "$copy/jobs" && : >"$copy/made-by-agent-workspace-remote" && chmod 700 "$copy" &&
+    printf '%s\n%s\n' "$computer" "$folder" >"$copy/folder" && cat >"$keep/new" || cant "~/$copy"
+  c cat-file -e "$sync^{commit}" || say "the commits didn't come: run it again"
+  if [ -f "$keep/state" ] && [ ! -e "$keep/receiving" ]; then
+    (state_there "$keep/looked") || exit 1
+    cmp -s "$keep/looked" "$keep/looked.$run" || say "the files there changed meanwhile: run it again"
+  fi
+  [ -z "$branch_here" ] || release "$branch_here" ||
+    say "${branch_here#refs/heads/} is the branch of another worktree there, ~/$other/files, with work that isn't back: bring that back first"
+  : >"$keep/receiving" || cant "~/$copy"
+  printf '%s\n' "$excluded" >"$clone/exclude.$run" && mv -f "$clone/exclude.$run" "$clone/exclude" || cant "~/$clone"
+  setting core.excludesFile "$HOME/$clone/exclude"
+  setting user.name "$user_name"
+  setting user.email "$user_email"
+  # With an agent's work on it there, the main branch stays as it is.
+  if [ -n "$main_branch" ] && [ "$main_branch" != "$branch_here" ] && release "$main_branch"; then
+    c update-ref "$main_branch" "$main_commit" || cant "the branch $main_branch"
+  fi
+  if ! whole; then
+    # One that was never whole: with a `state', looking at it would have failed.
+    [ ! -e "$keep/state" ] || cant "it isn't one of the clone's any more"
+    rm -rf "${keep:?}/files" && rm -f "$keep/index"
+    c worktree prune
+    c worktree add -q -f -f --detach --no-checkout "$files" "$head_here" >/dev/null || cant "git worktree add"
+  fi
+  # Left by a command cut off, as none runs any more.
+  git_dir=$(g rev-parse --absolute-git-dir) && rm -f "$git_dir/index.lock" "$git_dir/HEAD.lock"
+  : >>"$keep/sent" && comm -23 "$keep/sent" "$keep/new" >"$keep/old" && cd "$files" || cant "~/$copy"
+}
+go() { while IFS= read -r file; do gone "$file" || say "$file can't be deleted there"; done; }
+commit() {
+  go <"$keep/old"
+  mv -f "$keep/new" "$keep/sent" && rm -f "$keep/old" || cant "~/$copy"
+  # On no branch until it's all there: the branch it was on stays as it is.
+  g update-ref --no-deref HEAD "$head_here" && g reset -q --hard "$head_here" || cant "git reset"
+  if [ -n "$branch_here" ]; then
+    c update-ref -m "agent-workspace-remote: sent" "$branch_here" "$head_here" && g symbolic-ref HEAD "$branch_here" ||
+      cant "the branch $branch_here"
+  fi
+  rm -f "$keep/detached"
+}
+{
+receive <<'/'
+EOS
+  cat "$tmp/followed"
+  printf '/\ngo <<'\''/'\''\n'
+  cat "$tmp/stale"
+  printf '/\ncommit\ngo <<'\''/'\''\n'
+  cat "$tmp/absent"
+  printf '/\nlinks <<'\''/'\''\n'
+  cat "$tmp/links"
+  printf '/\nexit 0\n}\n'
+}
+
+# What's staged, then whether all that was sent is there. From then on the
+# machine has the files.
+finish_script() {
+  worktree_script
+  assigned staged "$tree"
+  cat <<'EOS'
+main() {
+  in_ours
+  cat >"$keep/expected"
+  g read-tree --reset "$staged" || say "what's staged can't be set there"
+  g update-index -q --refresh >/dev/null 2>&1
+  state_there "$keep/looked"
+  grep '^file ' "$keep/looked" | cut -c 6- | comm -13 - "$keep/expected" >"$keep/missing"
+  if [ -s "$keep/missing" ]; then
+    cut -d ' ' -f 3- "$keep/missing" | sed 's/^/  /' >&2
+    say "files changed here while they were sent: run it again"
+  fi
+  mv -f "$keep/looked" "$keep/state" && rm -f "$keep/receiving" "$keep/missing" "$keep/expected" ||
+    say "~/$copy can't be written"
+  echo "$run at $files"
+  echo "$run state"
+  cat "$keep/state"
+  echo "$run links"
+  echo "$run record"
+  echo "$run end"
+  exit 0
+}
+{
+main <<'/'
+EOS
+  cat "$tmp/sending"
+  printf '/\n}\n'
+}
+
+brought_script() {  # what this command saw there is here now
+  worktree_script
+  cat <<'EOS'
+{
+in_ours
+[ ! -f "$keep/looked.$run" ] || mv -f "$keep/looked.$run" "$keep/state"
+exit 0
+}
+EOS
+}
+
+on_worktree() { on_host "$1" "aw-remote-sync-${copy##*/}.$run"; }  # on_worktree SCRIPT-FILE
+
+in_repository() {  # git in $folder, as the scripts have it: no hook, and nothing started beside it
+  git -C "$folder" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c gc.auto=0 -c maintenance.auto=false "$@"
+}
+
+over_ssh() {  # over_ssh COMMAND...: git's own ssh is ours
+  (export GIT_SSH_COMMAND="${SSH[*]}" GIT_SSH_VARIANT=ssh; in_repository "$@") >&2
+}
+
+ignored_here() {  # the patterns of what git ignores beside the .gitignore files
+  local file
+  file=$(git -C "$folder" config --path core.excludesFile) || file=${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore
+  [ ! -f "$file" ] || cat "$file"
+  echo
+  file=$(cd "$folder" && git rev-parse --git-path info/exclude)
+  case $file in /*) ;; *) file=$folder/$file ;; esac
+  [ ! -f "$file" ] || cat "$file"
+}
+
+# our_script DIR FUNCTION ARG...: tree_script's FUNCTION run here, in DIR.
+# This command ends if it fails: it said why.
+our_script() {
+  local machine="this computer" copy="" ticket=""
+  {
+    start_script
+    assigned files "$1"
+    assigned keep "$keep"
+    assigned work "$tmp/work"
+    assigned objects "$git_here"
+    tree_script
+    cat <<'EOS'
+{
+mkdir -p "$work" && cd "$files" || say "$files can't be read"
+EOS
+    printf '%s\nexit 0\n}\n' "$2$(quoted "${@:3}")"
+  } >"$tmp/ours"
+  sh "$tmp/ours" || exit 125
+}
+
+state_here() { our_script "$folder" state "$1" "$2"; }  # state_here COMMIT FILE
+
+entries_in() { our_script "$1" entries "$2" "$3"; }  # entries_in DIR NAMES FILE
+
+field() { sed -n "/^$1 /{s///p;q;}" "$2"; }  # field NAME STATE-FILE
+
+files_of() { sed -n 's/^file //p' "$1"; }  # files_of STATE-FILE: its files' lines, sorted
+
+name_of() { cut -d ' ' -f 3- | sort -u; }  # the names of those lines
+
+differing() { comm -3 "$1" "$2" | sed "s/^$(printf '\t')//" | name_of; }  # differing LINES LINES: their names
+
+# folder_here: $folder, the top of its worktree, and what's ours for it. No
+# other command syncs it from now on.
+folder_here() {
+  local name=$folder common pid
+  folder=$(real "$folder") || fail "--folder $name: no such folder"
+  command -v git >/dev/null || fail "no git here: it carries the commits"
+  command -v rsync >/dev/null || fail "no rsync here: it carries the files"
+  # shellcheck disable=SC2046 # a name each
+  unset $(git rev-parse --local-env-vars)
+  name=$folder
+  folder=$(checkout_of "$folder")
+  [ -n "$folder" ] || fail "$name isn't in a git checkout"
+  folder=$(real "$folder")
+  [ -n "$project" ] || project=$folder
+  # shellcheck disable=SC2030,SC2031
+  common=$(cd "$folder" && real "$(git rev-parse --git-common-dir)") || fail "the git folder of $folder can't be read"
+  repository=$common
+  [ "${common##*/}" != .git ] || repository=${common%/.git}
+  object_format=$(git -C "$folder" rev-parse --show-object-format 2>/dev/null)
+  [ "$object_format" != sha1 ] || object_format=""
+  clone=$clones/$(copy_name "$repository")
+  copy=$clone/worktrees/$(copy_name "$folder")
+  their_ref=refs/agent-workspace-remote/${copy##*/}
+  git_here=$(git -C "$folder" rev-parse --absolute-git-dir)
+  keep=$git_here/agent-workspace-remote
+  mkdir -p "$keep" || fail "$keep can't be made"
+  if ! mkdir "$keep/lock" 2>/dev/null; then
+    pid=$(cat "$keep/lock/pid" 2>/dev/null) || { sleep 1; pid=$(cat "$keep/lock/pid" 2>/dev/null); }
+    case $(ps -o args= -p "${pid:-0}" 2>/dev/null) in
+      *agent-workspace-remote*) fail "another sync of $folder runs already (process $pid)" ;;
+    esac
+    # Killed. Moved first: of two that find it, one makes it anew.
+    mv "$keep/lock" "$tmp/lock" 2>/dev/null
+    mkdir "$keep/lock" 2>/dev/null || fail "another sync of $folder runs already"
+  fi
+  locked=$keep/lock
+  echo $$ >"$locked/pid" || fail "$keep can't be written"
+  # Cut off between note_sync's last two steps.
+  [ -d "$keep/now" ] || [ ! -e "$keep/next/whole" ] || mv "$keep/next" "$keep/now"
+}
+
+unlock() {
+  [ -z "$locked" ] || { rm -f "$locked/pid" && rmdir "$locked"; }
+  locked=""
+}
+
+noted() { cat "$keep/now/$1" 2>/dev/null; }  # noted NAME: what the last sync noted
+
+note_sync() {  # note_sync OWNER HERE THERE LEFT: noted, all at once
+  rm -rf "${keep:?}/next"
+  { mkdir "$keep/next" && echo "$machine" >"$keep/next/machine" && echo "$1" >"$keep/next/owner" &&
+    cp "$2" "$keep/next/here" && cp "$3" "$keep/next/there" && cp "$4" "$keep/next/left" && : >"$keep/next/whole" &&
+    rm -rf "${keep:?}/now" && mv "$keep/next" "$keep/now"; } || fail "$keep can't be written"
+}
+
+refuse() {  # refuse WHY NAMES WHAT-TO-DO: ends with 1, nothing changed on either side
+  printf 'agent-workspace-remote: %s\n%s\nagent-workspace-remote: nothing was changed. %s\n' "$1" "$2" "$3" | awk '
+    /^  / && ++count > 20 { next }
+    count > 20 && !said { printf "  and %d more\n", count - 20; said = 1 }
+    /./ { print }' | plain_text >&2
+  exit 1
+}
+
+indented() { sed 's/^/  /'; }
+
+changed_in() {  # changed_in BEFORE NOW: what differs between those states, for a person, a line each
+  local was now
+  differing <(files_of "$1") <(files_of "$2")
+  was=$(field branch "$1") now=$(field branch "$2")
+  [ "$was" = "$now" ] || echo "(the branch: ${now#refs/heads/}, not ${was#refs/heads/})"
+  was=$(field head "$1") now=$(field head "$2")
+  [ "$was" = "$now" ] || echo "(the commit: ${now:0:10}, not ${was:0:10})"
+  [ "$(field index "$1")" = "$(field index "$2")" ] || echo "(what's staged)"
+  [ -z "$(field busy "$2")" ] || echo "($(field busy "$2") under way)"
+}
+
+section() {  # section FROM TO FILE: what a script there said between the two
+  awk -v from="$run $1" -v to="$run $2" '$0 == to { on = 0 } on { print } $0 == from { on = 1 }' "$3"
+}
+
+# seen_there FILE: from what a script there said, the state into $tmp/there, its
+# links into $tmp/there.links, the last sync's into $tmp/record. Status 1: it
+# didn't say it all.
+seen_there() {
+  grep -q "^$run end\$" "$1" || return 1
+  section state links "$1" | sane_state >"$tmp/there"
+  section links record "$1" >"$tmp/there.links"
+  section record end "$1" | sane_state >"$tmp/record"
+}
+
+# What's no line of a state, or no name of a file in the folder, left out: an
+# agent runs code there, which may have it say anything.
+sane_state() {
+  awk '
+    /^(head|index) [0-9a-f]*$/ || /^branch (refs\/heads\/.*)?$/ || /^busy [a-z -]*$/ { print; next }
+    /^file (100644|100755|120000) [0-9a-f]+ ./ || /^file - - ./ || /^file repository - .+\/$/ {
+      path = $0
+      sub(/^file [^ ]+ [^ ]+ /, "", path)
+      sub(/\/$/, "", path)
+      n = split(path, parts, "/")
+      for (i = 1; i <= n; i++) if (parts[i] ~ /^\.?\.?$/ || tolower(parts[i]) == ".git") next
+      print
+    }'
+}
+
+links_of() {  # links_of NAMES LINKS-FILE: of the links there, those of NAMES
+  awk 'BEGIN { while ((getline name <ARGV[1]) > 0) wanted[name] = 1; ARGV[1] = "" }
+    FNR % 2 { name = $0; next } (name in wanted) { print name; print }' "$1" "$2"
+}
+
+connected() {  # connected NOT-DONE: $host is reached, or this command ends
+  ! connect || return 0
+  grep -v "$mux_noise" "$tmp/ssh" | plain_text >&2
+  fail "$machine can't be reached over SSH; $1"
+}
+
+look() {  # look [BACK]: the worktree there, in the files of seen_there
+  held=$tmp/looked
+  look_script "${1:-}" >"$tmp/look"
+  on_worktree "$tmp/look" >"$held" && seen_there "$held" ||
+    fail "$machine: the worktree there can't be read; nothing was changed"
+}
+
+send() {
+  local usage='agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR] [--send PATH]... [--project DIR]'
+  local label="" named="" project="" folder=. send=() path i tried=()
+  local head tree branch busy sync main_branch="" main_commit="" before parents
+  while [ $# -gt 0 ]; do
+    case $1 in --on=*|--machine=*|--folder=*|--send=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in
+      --on|--machine|--folder|--send|--project)
+        [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
+        case $1 in
+          --on) label_is "$2" ;; --machine) named=$2 ;; --folder) folder=$2 ;; --send) send+=("$2") ;;
+          --project) project_is "$2" ;;
+        esac
+        shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      *) fail "send: unknown argument \"$1\"; $usage" ;;
+    esac
+  done
+  [ -n "$label$named" ] || fail "send: to which machine? --on LABEL, or --machine NAME; $usage"
+  [ -z "$label" ] || [ -z "$named" ] || fail "send: --on or --machine, one of them; $usage"
+  new_tmp
+  run=${tmp##*.}
+  folder_here
+  share_connection
+  i=0
+  while [ "$i" -lt "${#send[@]}" ]; do
+    relative --send "${send[$i]}"
+    send[i]=$path
+    i=$((i + 1))
+  done
+  before=$(noted machine)
+  [ ! -e "$keep/coming" ] ||
+    refuse "bringing back the files of $folder from $before was cut off." "" "Run that again first: agent-workspace-remote bring"
+  if [ -n "$before" ] && [ "$(noted owner)" != here ]; then
+    [ -z "$named" ] || [ "$named" = "$before" ] ||
+      refuse "$before has the files of $folder." "" "Bring them back first: agent-workspace-remote bring"
+    # The label is for the first time: they're on that machine now.
+    named=$before
+  fi
+
+  while :; do
+    if [ -n "$named" ]; then
+      ask named "$project" "$named"
+    else
+      ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
+    fi
+    { read -r _; read -r machine; read -r host; } <"$asked/reply"
+    tail -n +6 "$asked/reply" >"$tmp/project-send"
+    if [ -n "$named" ]; then
+      connected "nothing was sent"
+      break
+    fi
+    ! connect || break
+    grep -v "$mux_noise" "$tmp/ssh" >&2
+    note "$machine can't be reached over SSH"
+    tried+=("$machine")
+  done
+
+  look
+  # What's noted of another machine says nothing of this one.
+  [ "$before" = "$machine" ] || before=""
+  if ! grep -q -e "^$run fresh\$" -e "^$run clean\$" "$held"; then
+    # The end of the last sync is noted here first, there it may not be.
+    [ -z "$before" ] || cp "$keep/now/there" "$tmp/record"
+    [ -n "$before" ] && cmp -s "$tmp/there" "$tmp/record" ||
+      refuse "$machine has work that isn't back yet, in ~/$copy/files:" "$(changed_in "$tmp/record" "$tmp/there" | indented)" \
+        "Bring it back first: agent-workspace-remote bring"
+  fi
+
+  state_here "" "$tmp/here"
+  head=$(field head "$tmp/here") tree=$(field index "$tmp/here")
+  branch=$(field branch "$tmp/here") busy=$(field busy "$tmp/here")
+  [ -z "$busy" ] || refuse "$folder has $busy under way, which can't be sent." "" "End it first."
+  what_to_send
+  # The branch the project's main checkout is on, as a crew has it.
+  main_branch=$(git -C "$folder" worktree list --porcelain | awk '/^$/ { exit } sub(/^branch /, "")')
+  [ -z "$main_branch" ] || main_commit=$(git -C "$folder" rev-parse -q --verify "$main_branch^{commit}") || main_branch=""
+
+  parents=(-p "$head")
+  [ -z "$main_branch" ] || [ "$main_commit" = "$head" ] || parents+=(-p "$main_commit")
+  our_script "$folder" sync_commit "${parents[@]}" "$tree" >"$tmp/sync"
+  sync=$(<"$tmp/sync")
+  over_ssh -c push.gpgSign=false -c push.followTags=false push -q --no-verify --recurse-submodules=no \
+    "$host:$clone/git" "+$sync:$their_ref" || fail "$machine: the commits couldn't be sent; run it again"
+  receive_script >"$tmp/receive"
+  on_worktree "$tmp/receive" >&2 || fail "$machine can't take the files; run it again"
+  not_sent="run it again"
+  send_files "$tmp/regular" --checksum
+  send_followed
+  finish_script >"$tmp/finish"
+  on_worktree "$tmp/finish" >"$tmp/finished" && seen_there "$tmp/finished" ||
+    fail "$machine: the files aren't all there; run it again"
+  note_sync "$machine" "$tmp/here" "$tmp/there" "$tmp/left"
+  remove_copies
+  printf '%s:%s\n' "$machine" "$(sed -n "s/^$run at //p" "$tmp/finished" | plain_text)"
+}
+
+# what_to_send: from the states of both sides, what the scripts and rsync need:
+#   left        what still isn't brought back: it stays as it is there
+#   sending     the files' lines that the machine is to have
+#   regular     the files among them, for rsync; `links' the links, and where they lead
+#   absent      those that the commit has and that aren't here
+#   stale       new ones there that aren't here
+#   followed    what --send and the project's crew.json name, and git doesn't have
+what_to_send() {
+  : >"$tmp/left"
+  [ -z "$before" ] ||
+    differing <(files_of "$tmp/here") <(files_of "$keep/now/here") | comm -13 - <(noted left) >"$tmp/left"
+  : >"$tmp/plain"
+  named_to_send
+  { tracked "$head"; files_of "$tmp/here" | grep '^100' | name_of; } | sort -u >"$tmp/git-has"
+  awk 'BEGIN { while ((getline name <ARGV[1]) > 0) has[name] = 1; ARGV[1] = "" }
+    { at = $0; do { if (at in has) next } while (sub(/\/[^\/]*$/, "", at)); print }' "$tmp/git-has" "$tmp/followed" >"$tmp/kept"
+  mv -f "$tmp/kept" "$tmp/followed"
+  # A link that --send names goes as what it leads to.
+  awk -v others="$tmp/others" 'BEGIN {
+      while ((getline name <ARGV[1]) > 0) left[name] = 1
+      while ((getline name <ARGV[2]) > 0) do sent[name] = 1; while (sub(/\/[^\/]*$/, "", name))
+      ARGV[1] = ARGV[2] = ""
+    }
+    { path = $0; sub(/^[^ ]+ [^ ]+ /, "", path) }
+    $1 == "repository" { print path >others; next }
+    !(path in left) && !($1 == "120000" && (path in sent))' "$tmp/left" "$tmp/followed" - \
+    < <(files_of "$tmp/here") >"$tmp/sending"
+  if [ -s "$tmp/others" ]; then
+    sed 's/^/agent-workspace-remote: not sent, /; s/$/: another repository/' "$tmp/others" >&2
+  fi
+  name_of <"$tmp/sending" >"$tmp/names"
+  grep '^100' "$tmp/sending" | name_of >"$tmp/regular"
+  grep '^- ' "$tmp/sending" | name_of >"$tmp/absent"
+  links_of "$tmp/names" "$tmp/here.links" >"$tmp/links"
+  files_of "$tmp/there" | grep '^1' | name_of | comm -23 - "$tmp/names" | comm -23 - "$tmp/left" >"$tmp/stale"
+}
+
+bring() {
+  local usage='agent-workspace-remote bring [--folder DIR] [--project DIR]'
+  local project="" folder=. trusted="" was head tree sync
+  while [ $# -gt 0 ]; do
+    case $1 in --folder=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in
+      --folder|--project)
+        [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
+        case $1 in --folder) folder=$2 ;; --project) project_is "$2" ;; esac
+        shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      *) fail "bring: unknown argument \"$1\"; $usage" ;;
+    esac
+  done
+  new_tmp
+  run=${tmp##*.}
+  folder_here
+  machine=$(noted machine)
+  [ -n "$machine" ] || fail "$folder wasn't sent to a machine: there's nothing to bring back"
+  share_connection
+  ask check "$project" "$machine"
+  read -r machine host trusted <<<"$(tail -n +3 "$asked/reply")"
+  [ "$trusted" = trusted ] || fail "$machine isn't trusted yet: M-x agent-workspace-remote-trust"
+  connected "nothing was brought back"
+
+  look back
+  ! grep -q "^$run fresh\$" "$held" ||
+    fail "$machine: the last send to it was cut off, or its worktree there is gone: the files are here. Send them again"
+  if cmp -s "$tmp/there" "$keep/now/there" && [ ! -e "$keep/coming" ]; then
+    echo here >"$keep/now/owner" || fail "$keep can't be written"
+    return
+  fi
+  [ -z "$(field busy "$tmp/there")" ] ||
+    refuse "$machine has $(field busy "$tmp/there") under way, in ~/$copy/files, which can't be brought back." "" "End it there first."
+  was=$(field branch "$keep/now/here") head=$(field branch "$tmp/there")
+  [ "$head" = "$was" ] ||
+    refuse "$machine: the worktree there, ~/$copy/files, isn't on the branch that was sent, ${was:-none} (now: ${head:-none})." \
+      "" "Only that one comes back: switch to it there first."
+  unchanged_here
+
+  head=$(field head "$tmp/there") tree=$(field index "$tmp/there")
+  sync=$(sed -n "s/^$run commit \([0-9a-f]*\)\$/\1/p" "$held")
+  # git checks what comes: no .git in a commit, nor a name that leads out of it.
+  over_ssh -c fetch.fsckObjects=true -c fetch.prune=false -c fetch.pruneTags=false \
+    fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head "$host:$clone/git" "+$their_ref:$our_ref" ||
+    fail "$machine: the commits couldn't be brought back; nothing was changed"
+  [ -n "$sync" ] && [ "$(git -C "$folder" rev-parse "$our_ref" "$our_ref^1" "$our_ref^{tree}")" = "$sync$nl$head$nl$tree" ] ||
+    fail "$machine: the commits there changed meanwhile; nothing was changed. Run it again"
+  what_comes
+  stage
+  put_here
+}
+
+# unchanged_here: the folder is as the last sync left it, or this command
+# refuses. What one that was cut off put here is no change of anybody's.
+unchanged_here() {
+  local base=$keep/now/here what was now
+  was=$(field head "$base")
+  state_here "$was" "$tmp/here"
+  differing <(files_of "$tmp/here") <(files_of "$base") >"$tmp/changed"
+  if [ -e "$keep/coming" ]; then
+    entries_in "$folder" "$tmp/changed" "$tmp/entries"
+    files_of "$keep/coming" | sort -u | comm -13 - "$tmp/entries" | name_of >"$tmp/changed"
+  fi
+  for what in branch head index busy; do
+    now=$(field "$what" "$tmp/here") was=$(field "$what" "$base")
+    [ "$now" != "$was" ] || continue
+    [ ! -e "$keep/coming" ] || ! grep -qxF "$what $now" "$keep/coming" || continue
+    case $what in
+      branch) echo "(the branch: ${now#refs/heads/}, not ${was#refs/heads/})" ;;
+      head) echo "(the commit: ${now:0:10}, not ${was:0:10})" ;;
+      index) echo "(what's staged)" ;;
+      busy) echo "($now under way)" ;;
+    esac
+  done >>"$tmp/changed"
+  [ ! -s "$tmp/changed" ] ||
+    refuse "changed in $folder since it was sent to $machine:" "$(indented <"$tmp/changed")" \
+      "The work on $machine waits there: undo or stash what changed here, then bring it back."
+}
+
+tracked() {  # tracked COMMIT: the files it has, a line each, sorted; not its submodules
+  git -C "$folder" ls-tree -r -z "$1" | tr '\0' '\n' | grep -v '^160000 ' | cut -f 2- | sort -u
+}
+
+coming_names() { [ ! -e "$keep/coming" ] || files_of "$keep/coming" | name_of; }  # those a sync cut off put here
+
+# what_comes: the names of what changed there, by where they come from:
+# $tmp/from-there by rsync, $tmp/links-there, $tmp/from-git, all of them in
+# $tmp/comes; and $tmp/goes, those to delete. $tmp/known: what's git's or the
+# last sync's here, so not a file of yours that git ignores.
+what_comes() {
+  local was
+  was=$(field head "$keep/now/here")
+  files_of "$tmp/there" >"$tmp/there.files"
+  in_repository diff-tree -r -z --name-only --no-renames --ignore-submodules=all "$was" "$head" >"$tmp/z" ||
+    fail "git can't tell what the commits change; nothing was changed"
+  [ "$(tr -dc '\n' <"$tmp/z" | wc -c)" -eq 0 ] || fail "a file's name in the commits has a newline: they can't be brought back"
+  # What was put here by a sync cut off may be otherwise there by now.
+  { tr '\0' '\n' <"$tmp/z"; differing "$tmp/there.files" <(files_of "$keep/now/there"); coming_names; } | sort -u >"$tmp/incoming"
+  tracked "$head" >"$tmp/in-commit"
+  { tracked "$was"; files_of "$keep/now/here" | name_of; coming_names; } | sort -u | comm -23 - <(noted left) >"$tmp/known"
+  grep '^100' "$tmp/there.files" | name_of | comm -12 - "$tmp/incoming" >"$tmp/from-there"
+  grep '^120000' "$tmp/there.files" | name_of | comm -12 - "$tmp/incoming" >"$tmp/links-there"
+  name_of <"$tmp/there.files" | comm -13 - "$tmp/incoming" >"$tmp/rest"
+  comm -12 "$tmp/rest" "$tmp/in-commit" >"$tmp/from-git"
+  { comm -23 "$tmp/rest" "$tmp/in-commit"; grep '^- ' "$tmp/there.files" | name_of | comm -12 - "$tmp/incoming"; } |
+    sort -u | comm -12 - "$tmp/known" >"$tmp/goes"
+  grep '^repository' "$tmp/there.files" | name_of | comm -12 - "$tmp/incoming" |
+    sed 's/^/agent-workspace-remote: not brought back, /; s/$/: another repository/' | plain_text >&2
+  sort -u "$tmp/from-there" "$tmp/links-there" "$tmp/from-git" >"$tmp/comes"
+}
+
+behind_link() {  # behind_link DIR PATH: a folder in the way to PATH in DIR is a link
+  local at=$1 rest=$2
+  while :; do
+    case $rest in */*) ;; *) return 1 ;; esac
+    at=$at/${rest%%/*} rest=${rest#*/}
+    [ ! -L "$at" ] || return 0
+  done
+}
+
+# stage: all that comes, into $got in the worktree's git folder, on the same
+# disk: from there each file takes its place in one step. Nothing in $folder is
+# changed yet.
+stage() {
+  local path target
+  got=$keep/got
+  [ ! -d "$got" ] || find "$got" -type d -exec chmod u+rwx {} \;
+  rm -rf "${keep:?}/got" && mkdir "$got" || fail "$got can't be written; nothing was changed"
+  if [ -s "$tmp/from-there" ]; then
+    sed 's|^|./|' "$tmp/from-there" | tr '\n' '\0' |
+      rsync -lz --from0 --files-from=- -e "${SSH[*]}" "$host:$copy/files/" "$got/" ||
+      fail "$machine: the files couldn't be brought back; nothing was changed. Run it again"
+  fi
+  links_of "$tmp/links-there" "$tmp/there.links" >"$tmp/links"
+  while IFS= read -r path && IFS= read -r target; do
+    ! behind_link "$got" "$path" || continue
+    case $path in */*) mkdir -p "$got/${path%/*}" ;; esac
+    ln -s "$target" "$got/$path"
+  done <"$tmp/links"
+  # Whole, and as they were when they were looked at.
+  : >"$tmp/coming"
+  if [ -s "$tmp/from-there" ] || [ -s "$tmp/links-there" ]; then
+    sort -u "$tmp/from-there" "$tmp/links-there" >"$tmp/staged"
+    entries_in "$got" "$tmp/staged" "$tmp/coming"
+  fi
+  comm -23 "$tmp/coming" "$tmp/there.files" >"$tmp/changed"
+  if [ -s "$tmp/changed" ]; then
+    name_of <"$tmp/changed" >"$tmp/names"
+    head -n 20 "$tmp/names" | indented | plain_text >&2
+    fail "$machine: files there changed while they were brought back; nothing was changed. Run it again"
+  fi
+  if [ -s "$tmp/from-git" ]; then
+    (
+      export GIT_INDEX_FILE="$tmp/staging" GIT_DIR="$git_here" GIT_WORK_TREE="$got"
+      cd "$got" && git -c core.sparseCheckout=false read-tree "$head" &&
+        tr '\n' '\0' <"$tmp/from-git" | git checkout-index -q -f -z --stdin
+    ) || fail "git can't write the files of the commits; nothing was changed"
+    entries_in "$got" "$tmp/from-git" "$tmp/entries"
+    sort -o "$tmp/coming" "$tmp/coming" "$tmp/entries"
+  fi
+}
+
+# put_here: what $got has into $folder, then the commit and what's staged. Cut
+# off anywhere, the next one goes on, as $keep/coming says what's its own.
+put_here() {
+  local path here at was
+  was=$(field head "$tmp/here")
+  {
+    printf 'head %s\nindex %s\n' "$head" "$tree"
+    sed 's/^/file /' "$tmp/coming"
+    sed 's/^/file - - /' "$tmp/goes"
+  } >>"$keep/coming" || fail "$keep can't be written; nothing was changed"
+  while IFS= read -r path; do
+    here=$folder/$path
+    ! behind_link "$folder" "$path" && { [ -L "$here" ] || [ -f "$here" ]; } || continue
+    rm -f "$here" || fail "$path can't be deleted here: run it again once it can"
+    while case $path in */*) ;; *) false ;; esac; do
+      path=${path%/*}
+      rmdir "$folder/$path" 2>/dev/null || break
+    done
+  done <"$tmp/goes"
+  not_over_ignored
+  sift
+  while IFS= read -r path; do
+    [ -e "$got/$path" ] || [ -L "$got/$path" ] || printf '%s\n' "$path"
+  done <"$tmp/comes" >"$tmp/not-placed"
+  while IFS= read -r -d '' at; do
+    [ "$at" != "$got" ] || continue
+    here=$folder/${at#"$got/"}
+    if [ -L "$at" ] || [ -f "$at" ]; then
+      # mv would put it in the folder that a link leads to.
+      [ ! -L "$here" ] || rm -f "$here"
+      mv -f "$at" "$here"
+    elif [ -d "$at" ] && [ ! -d "$here" ]; then
+      mkdir "$here"
+    fi || fail "${at#"$got/"} can't be written here: run it again once it can"
+  done <"$tmp/arrived"
+  { [ "$was" = "$head" ] || in_repository update-ref -m "agent-workspace-remote: from $machine" HEAD "$head" "$was"; } &&
+    in_repository read-tree --reset "$tree" || fail "git can't be told of the commits that came: run it again"
+  in_repository update-index -q --refresh >/dev/null 2>&1
+  state_here "" "$tmp/here"
+  { comm -23 <(noted left) "$tmp/incoming"; cat "$tmp/not-placed"; } | sort -u >"$tmp/left"
+  note_sync here "$tmp/here" "$tmp/there" "$tmp/left"
+  rm -f "$keep/coming"
+  # Not in `git log --all'.
+  in_repository update-ref -d "$our_ref"
+  # Not heard there, it's no harm: what's noted here says the same.
+  brought_script >"$tmp/brought"
+  on_worktree "$tmp/brought" >/dev/null 2>&1
+  return 0
+}
+
+# A file here that git ignores isn't the last sync's, nor a change to refuse
+# for. One of its name from there doesn't take its place, unless it's the same.
+not_over_ignored() {
+  local path
+  comm -23 "$tmp/comes" "$tmp/known" | while IFS= read -r path; do
+    if ! behind_link "$folder" "$path" && { [ -L "$folder/$path" ] || [ -f "$folder/$path" ]; }; then printf '%s\n' "$path"; fi
+  done >"$tmp/in-the-way"
+  [ -s "$tmp/in-the-way" ] || return 0
+  entries_in "$folder" "$tmp/in-the-way" "$tmp/entries"
+  while IFS= read -r path; do
+    not_placed "$path" "a file of that name is here, and git ignores it"
+  done < <(comm -23 "$tmp/entries" "$tmp/coming" | name_of)
 }
 
 # ====== THE COPIES ======
@@ -2114,13 +3122,14 @@ get_files() {  # --get's, from the copy into $folder. Status 1: they aren't all 
 # is no more. Its name is made again: a job there can write FOLDER.
 gone_here() {
   case $2 in /*) ;; *) return 1 ;; esac
-  [ ! -e "$2" ] && [ ! -L "$2" ] && [ "$(copy_name "$2")" = "$1" ]
+  [ ! -e "$2" ] && [ ! -L "$2" ] && [ "$(copy_name "$2")" = "${1##*/}" ]
 }
 
 remove_script() {  # remove_script NAME...: those copies removed, if no job has them
   start_script
   assigned job "removing the copy"
   tickets_script
+  worktree_functions
   cat <<'EOS'
 # What's in a copy, whatever the modes a build gave its folders. The marker
 # goes last, so that one cut short is still known as ours.
@@ -2133,8 +3142,22 @@ remove() {
   ours "$copy" && enter "$copy" || return 0
   look
   [ -z "$before" ] || { rm -f "$ticket"; return 0; }
+  case $1 in
+    clones/*/worktrees/*)
+      clone=${copy%/worktrees/*}
+      # In a shell of its own: one that can't be looked at stays.
+      (at_worktree; clean) || { rm -f "$ticket"; echo "$run kept $1"; return 0; } ;;
+    clones/*)
+      for other in "$copy"/worktrees/*; do ! ours "$other" || { rm -f "$ticket"; return 0; }; done ;;
+  esac
   # Moved first: a job that comes now finds no copy, not half of one.
-  mv "$copy" "$root/.gone-$run-$1" && clear_all "$root/.gone-$run-$1" && echo "$run removed $1"
+  left=$root/.gone-$run-${1##*/}
+  mv "$copy" "$left" && clear_all "$left" && echo "$run removed $1"
+  case $1 in
+    clones/*/worktrees/*)
+      git --git-dir="$clone/git" worktree prune
+      git --git-dir="$clone/git" update-ref -d "refs/agent-workspace-remote/${1##*/}" ;;
+  esac
 }
 main() {
   cd && [ -d "$root" ] && [ ! -L "$root" ] || exit 0
@@ -2154,13 +3177,15 @@ remove_copies() {
   local name path names=() paths=() i=0
   while read -r _ _ name && IFS= read -r path; do
     ! gone_here "$name" "$path" || { names+=("$name"); paths+=("$path"); }
-  done < <(grep -A 1 "^$run copy [A-Za-z0-9._-]*\$" "$held" | grep -v '^--$')
+  done < <(grep -A 1 "^$run copy [A-Za-z0-9._/-]*\$" "$held" | grep -v '^--$')
   [ "${#names[@]}" -gt 0 ] || grep -q "^$run left\$" "$held" || return 0
   (ticket="" && remove_script ${names[@]+"${names[@]}"}) >"$tmp/remove"
   on_host "$tmp/remove" "aw-remote-lock-$run" >"$tmp/removed"
   while [ "$i" -lt "${#names[@]}" ]; do
     ! grep -q "^$run removed ${names[$i]}\$" "$tmp/removed" ||
       printf 'agent-workspace-remote: %s: removed the copy of %s, a folder that is gone\n' "$machine" "${paths[$i]}" >&2
+    ! grep -q "^$run kept ${names[$i]}\$" "$tmp/removed" ||
+      note "$machine: kept the worktree of ${paths[$i]}, a folder that is gone: it has work that isn't back, in ~/$root/${names[$i]}/files"
     i=$((i + 1))
   done
 }
@@ -2173,12 +3198,15 @@ copies_script() {
   cat <<'EOS'
 {
 cd && [ ! -L "$root" ] || exit 0
-for copy in "$root"/*; do
+for copy in "$root"/* "$root"/clones/* "$root"/clones/*/worktrees/*; do
   ours "$copy" || continue
-  size=$(du -sk "$copy" 2>/dev/null) of='' path=''
+  # A clone without its worktrees, listed too.
+  counted=$copy of='' path=''
+  [ ! -d "$copy/git" ] || counted=$copy/git
+  size=$(du -sk "$counted" 2>/dev/null)
   size=${size%%[!0-9]*}
   [ ! -f "$copy/folder" ] || { IFS= read -r of; IFS= read -r path; } <"$copy/folder"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$run" "${size:-0}" "${copy##*/}" "${of:-?}" "${path:-?}"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$run" "${size:-0}" "${copy#"$root/"}" "${of:-?}" "${path:-?}"
 done
 exit 0
 }
@@ -2190,7 +3218,7 @@ size() {  # size KB: "41.0 MB"
 }
 
 copies_on() {  # copies_on NAME: the copies there, said. Status 2: they can't be listed
-  local status kb name of path count=0 total=0 lines=""
+  local status kb name of path what count=0 total=0 lines=""
   visit "$1" "$tmp/copies"
   status=$?
   [ "$status" -ne 255 ] || return 2
@@ -2202,12 +3230,18 @@ copies_on() {  # copies_on NAME: the copies there, said. Status 2: they can't be
     case $kb in ""|*[!0-9]*) kb=0 ;; esac
     count=$((count + 1))
     total=$((total + kb))
+    case $name in clones/*/worktrees/*) what=", an agent's worktree" ;; clones/*) what=", its clone" ;; *) what="" ;; esac
     if [ "$of" = "?" ]; then
       path="$name, of a folder not known"
     elif [ "$of" != "$(uname -n)" ]; then
-      path="$path, of the computer $of"
+      path="$path$what, of the computer $of"
     elif gone_here "$name" "$path"; then
-      path="$path, gone: the next job there removes its copy"
+      case $what in
+        *worktree) path="$path$what, gone: the next job there removes it, unless it has work that isn't back" ;;
+        *) path="$path$what, gone: the next job there removes its copy" ;;
+      esac
+    else
+      path=$path$what
     fi
     lines=$lines$(printf '  %9s  %s' "$(size "$kb")" "$path")$nl
   done < <(grep "^$run$(printf '\t')" "$tmp/found")
@@ -2273,7 +3307,8 @@ value_of() {  # value_of NAME: the variable's value in $environment, and a "."; 
 run() {
   local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--env NAME]... [--project DIR] [--bash] -- COMMAND [ARG...]'
   local env=() line="" value
-  local agent label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at end="" tried=() i got=0 file
+  local agent label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at
+  local end="" tried=() i lacking=""
   while [ $# -gt 0 ]; do
     # --NAME=VALUE is --NAME VALUE.
     case $1 in --on=*|--folder=*|--send=*|--get=*|--env=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
@@ -2379,15 +3414,8 @@ run() {
   [ -z "$queued" ] || files_to_send
   prepare_script >"$tmp/prepare"
   on_host "$tmp/prepare" >&2 || fail "$machine can't take the files; the command didn't run"
-  # --checksum: by its size and its time, in seconds, a file written twice
-  # within one looks the same. A link sent as its file is always sent: macOS's
-  # rsync can't read it for its checksum.
-  while IFS= read -r file; do
-    if [ -L "$folder/$file" ]; then printf '%s\n' "$file" >&3; else printf '%s\n' "$file" >&4; fi
-  done <"$tmp/followed" 3>"$tmp/followed.links" 4>"$tmp/followed.files"
   send_files "$tmp/plain" -l --checksum
-  send_files "$tmp/followed.files" -L --checksum
-  send_files "$tmp/followed.links" -L --ignore-times
+  send_followed
 
   job_script "$@" >"$tmp/job"
   start_job
@@ -2405,13 +3433,13 @@ run() {
   if [ "${#get[@]}" -gt 0 ] && ! get_files; then
     printf 'agent-workspace-remote: %s\n' \
       "$machine: the files couldn't all be brought back; the command's exit status: $status" >&2
-    got=1
+    lacking=1
   fi
   # The copy is another job's to take.
   job_read
   remove_copies
   # The command's failure says more than ours.
-  [ "$got" -eq 0 ] || [ "$status" -ne 0 ] || exit 125
+  [ -z "$lacking" ] || [ "$status" -ne 0 ] || exit 125
   exit "$status"
 }
 
@@ -2812,15 +3840,18 @@ locale=${LC_ALL:-}
 export LC_ALL=C
 lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" over="" held="" pulse="" begun="" ticket="" place="" queued="" job="" started="" told_unsent=$nl
 told_cancelled="the user cancelled the job" watching="" feeding="" sending="" linked="" showing="" reading="" patience=125 opened="" job_run="" host="" machine=""
+locked="" keep="" got="" our_ref=refs/worktree/agent-workspace-remote not_sent="the command didn't run"
 [ $# -gt 0 ] || { usage >&2; exit 125; }
 case $1 in
   -h|--help|help) usage ;;
   run) shift; run "$@" ;;
   agent) shift; agent "$@" ;;
+  send) shift; send "$@" ;;
+  bring) shift; bring "$@" ;;
   machines) shift; machines "$@" ;;
   check) shift; check "$@" ;;
   watch) shift; watch "$@" ;;
   output) shift; output "$@" ;;
   cancel) shift; cancel "$@" ;;
-  *) fail "unknown operation \"$1\"; operations: run, agent, machines, check, watch, output, cancel" ;;
+  *) fail "unknown operation \"$1\"; operations: run, agent, send, bring, machines, check, watch, output, cancel" ;;
 esac

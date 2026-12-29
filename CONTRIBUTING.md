@@ -214,8 +214,8 @@ the package with Agent workspace under it. No test connects to a real machine, n
 
 ### The tests' machine
 
-What runs on a remote machine is tested on a Docker container: a small Linux with an SSH server, `rsync` and bash
-(`tests/machine/Dockerfile`), reached over SSH alone, as a real one would be. A test asks for it with
+What runs on a remote machine is tested on a Docker container: a small Linux with an SSH server, `rsync`, git
+and bash (`tests/machine/Dockerfile`), reached over SSH alone, as a real one would be. A test asks for it with
 `(agent-workspace-remote-test-machine)`, from `tests/agent-workspace-remote-test-machine.el`; one that stops its machine
 starts its own.
 
@@ -225,7 +225,8 @@ starts its own.
 - The project they run for takes many jobs at once: a test of `max_jobs` lists its machines in one of its own.
 - Jobs of several processes, which of them are left, and a machine whose network is cut are in
   `tests/agent-workspace-remote-test-jobs.el`. Programs talked to there are in
-  `tests/agent-workspace-remote-test-agent.el`.
+  `tests/agent-workspace-remote-test-agent.el`. Worktrees sent there and brought back, and how both sides are, in
+  `tests/agent-workspace-remote-test-worktree.el`.
 - The container, the key and the configuration go as the tests end, passed or failed. The image
   (`agent-workspace-remote-tests`) stays, for the next run: `docker rmi agent-workspace-remote-tests` removes it.
 - Without Docker, those tests are skipped, and the summary says why. `DOCKER` names another program, such as `podman`.

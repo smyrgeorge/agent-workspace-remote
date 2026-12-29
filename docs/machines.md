@@ -196,4 +196,5 @@ buildbox: 3 copies, 1.4 GB
    300.2 MB  /home/me/projects/app, of the computer laptop
 ```
 
+The [worktrees of agents](worktree.md#where-it-is-there) and the clones they're in are listed too, each said to be one.
 It only lists them. It ends with 125 when a machine wasn't listed: not reached, or not trusted.

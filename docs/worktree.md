@@ -1,0 +1,103 @@
+# An agent's worktree on another machine
+
+```sh
+cd ~/projects/app-fix
+agent-workspace-remote send --on heavy    # the machine has the files from now on
+agent-workspace-remote bring              # what changed there is here
+```
+
+`send` makes this folder's git worktree the same on a machine, in a clone of its project, so that `git status`, `git diff`
+and `git commit` work there. It prints where: `buildbox:/home/me/.cache/...`. `bring` brings back what changed there.
+
+A crew's agents don't use it by themselves yet: it's what they need to work on a machine.
+
+| Option | What it does |
+|---|---|
+| `--on LABEL` | `send`: the first of [the project's machines](machines.md) with the label that's reached. While a machine has the files, it's that one, whatever the label. |
+| `--machine NAME` | `send`: that machine, instead of `--on`. |
+| `--folder DIR` | The worktree. Default: the current folder's. All of it goes, from its top. |
+| `--send PATH` | `send`: an ignored file or folder to send too, as for [a job](run.md#the-files-it-sends). Repeatable. |
+| `--project DIR` | The project whose machines count. Default: the folder's. |
+
+- **Your Emacs runs,** as for [`run`](run.md): it reads the project's list, and asks you [whether you trust the
+  machine](machines.md#trusting-a-machine).
+- **What it needs:** `git`, `rsync` and `ssh` here, `sh`, `git`, `rsync` and `ps` on the machine. Add `git` to the
+  project's [`needs`](machines.md#the-list) for `check` to look for it.
+- **No GitHub between them:** the commits go from one machine to the other, over
+  [the shared SSH connection](run.md#the-connection).
+
+## What travels
+
+| | There, with `send` | Back, with `bring` |
+|---|---|---|
+| The branch, and its commits | Yes. One made anew there (an amend, a rebase) too. | Yes, that branch alone. |
+| What's staged, uncommitted changes, new files, deletions, executable bits, links | Yes | Yes |
+| The project's main branch, the one its main checkout is on | Yes, to compare with | No |
+| What git ignores | Only what `--send` and the project's `send` name | No |
+| Tags, other branches, stashes, hooks, git's settings | No | No |
+| A submodule's files, another repository in the folder | No. The second is said. | No. The second is said. |
+
+- **git ignores the same files there:** your own ignore file and `.git/info/exclude` count there too.
+- **Commits made there** have your `user.name` and `user.email`.
+- **What a build made there stays,** as long as git ignores it.
+- **A merge or a rebase under way** isn't sent, nor brought back: end it first, on the side it's on.
+- **On another branch there** than the one that was sent, nothing is brought back: switch to that one there first.
+
+## One side has the files
+
+Work on one side at a time: there after `send`, here after `bring`. Neither of the two writes over work. When there's
+some, it changes nothing on either side, says which files, and ends with 1:
+
+```
+agent-workspace-remote: changed in /home/me/projects/app-fix since it was sent to buildbox:
+  src/main.c
+agent-workspace-remote: nothing was changed. The work on buildbox waits there: undo or stash what changed here, then bring it back.
+```
+
+- **Changed here since the send,** any file, commit, branch or what's staged: `bring` is refused. Undo it, or `git stash`
+  it, bring the work back, then `git stash pop`.
+- **Work there that isn't back:** `send` is refused. Bring it back first. That's so for what a command left running there
+  changed after `bring`, too.
+- **Both:** `bring` first, as above, then `send`.
+- **Another machine** gets the files only once they're back from the one that has them. If that one is gone for good,
+  delete the folder that `git rev-parse --git-path agent-workspace-remote` names: what's there is given up.
+
+## A sync that's cut off
+
+Run it again. The side that had the files is as it was, whatever cut it: Ctrl-C, a lost connection, a killed command, a
+computer switched off.
+
+- **`send`:** nothing here changes, at any time.
+- **`bring`:** nothing there changes. Here, all of it comes to a folder of git's first, then each file takes its place in
+  one step. Cut off between two of them, `send` is refused until `bring` has ended.
+- **One at a time** for a worktree. Those of other worktrees run meanwhile, of the same project too.
+
+## What isn't brought back
+
+An agent runs code on the machine, so what comes from there is checked:
+
+- **A link that leads out of the folder,** in a commit too: the commit comes, and the link shows as deleted here.
+- **A `.git`,** anywhere. git refuses a commit with one, and then nothing is brought back.
+- **A file whose name one here has that git ignores,** such as your `.env`: yours stays.
+- **Nothing is written** through a link here, or outside the folder.
+
+What's left out is said, and stays there through the next `send`.
+
+## Where it is there
+
+In `~/.cache/agent-workspace-remote/clones/` on the machine: a clone for each project of each computer, and in it a
+worktree for each of the project's worktrees here. A job's [copy](run.md#the-folders-copy) of the same folder is apart
+from it.
+
+- **Once the worktree here is gone,** the next `send` or job to that machine removes its worktree there. One with work
+  that isn't back is kept, and said. The clone goes once the project itself is gone.
+- **[`machines --copies`](machines.md#the-copies-on-them)** lists them, with their size.
+
+## Exit status
+
+| Status | Meaning |
+|---|---|
+| 0 | Done, or there was nothing to bring back. |
+| 1 | Refused, as above: nothing was changed. |
+| 125 | It failed: a wrong use, no Emacs, no machine reached or trusted, the connection lost. Run it again. |
+| 130 | You interrupted it. Run it again. |
