@@ -33,12 +33,18 @@
 ;;
 ;; Being built: for now there's a shell command, bin/agent-workspace-remote,
 ;; which runs a command on a machine that the project lists in its crew.json
-;; and that you trust, on a copy of a folder.  It asks this Emacs which one.
-;; Loading this file changes nothing; the rest is loaded as it's first used:
+;; and that you trust, on a copy of a folder, asking this Emacs which one;
+;; and a pane on every crew's stage, the machines' (H), with what each of
+;; them and this computer is doing.
+;;
+;; Loading this file adds that pane, a bar on the stage: nothing is read, nor
+;; connected to, before you open it.  The rest is loaded as it's first used:
 ;;
 ;;   agent-workspace-remote-machines.el  the machines a project lists
 ;;   agent-workspace-remote-trust.el     those you trust, and asking you
 ;;   agent-workspace-remote-request.el   the shell command's questions
+;;   agent-workspace-remote-readings.el  what each machine is doing
+;;   agent-workspace-remote-pane.el      the machines' pane, and its jobs
 ;;
 ;; Its documentation: docs/ (github.com/smyrgeorge/agent-workspace-remote).
 
@@ -53,6 +59,49 @@
 
 (autoload 'agent-workspace-remote-request "agent-workspace-remote-request")
 (autoload 'agent-workspace-remote-trust "agent-workspace-remote-trust" nil t)
+
+(defconst agent-workspace-remote--program
+  (expand-file-name "bin/agent-workspace-remote" (file-name-directory (or load-file-name buffer-file-name)))
+  "The command bin/agent-workspace-remote, its full path.")
+
+;; ====== THE MACHINES' PANE ======
+
+(autoload 'agent-workspace-remote-machines "agent-workspace-remote-pane" nil t)
+(autoload 'agent-workspace-remote-machines-read "agent-workspace-remote-pane" nil t)
+(autoload 'agent-workspace-remote-job-output "agent-workspace-remote-pane" nil t)
+(autoload 'agent-workspace-remote-job-cancel "agent-workspace-remote-pane" nil t)
+(autoload 'agent-workspace-remote-machines-mode "agent-workspace-remote-pane")
+(autoload 'agent-workspace-remote--pane-line "agent-workspace-remote-pane")
+(autoload 'agent-workspace-remote--pane-components "agent-workspace-remote-pane")
+(autoload 'agent-workspace-remote--pane-shown "agent-workspace-remote-pane")
+(autoload 'agent-workspace-remote--pane-hidden "agent-workspace-remote-pane")
+
+(defvar agent-workspace-remote-machines-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'agent-workspace-remote-job-output)
+    (define-key map (kbd "<return>") #'agent-workspace-remote-job-output)
+    (define-key map (kbd "x") #'agent-workspace-remote-job-cancel)
+    (define-key map (kbd "gr") #'agent-workspace-remote-machines-read)
+    map)
+  "Keys in the machines' pane, over the app's.")
+
+(agent-workspace-pane-add 'machines
+  :title "Machines" :icon "M"
+  :mode 'agent-workspace-remote-machines-mode
+  :key "H" :command 'agent-workspace-remote-machines :label "the machines"
+  :labels '((agent-workspace-remote-job-output . "a job's output")
+            (agent-workspace-remote-job-cancel . "cancel a job")
+            (agent-workspace-remote-machines-read . "read them now"))
+  :line #'agent-workspace-remote--pane-line
+  :components #'agent-workspace-remote--pane-components
+  :shown #'agent-workspace-remote--pane-shown
+  :hidden #'agent-workspace-remote--pane-hidden)
+
+(defun agent-workspace-remote-unload-function ()
+  "Agent workspace remote unloaded (`unload-feature'): its pane removed.
+nil: the rest of the unloading as usual."
+  (agent-workspace-pane-remove 'machines)
+  nil)
 
 (provide 'agent-workspace-remote)
 

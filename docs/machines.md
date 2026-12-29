@@ -174,6 +174,8 @@ buildbox: 1 running, 2 waiting
 farm: no job
 ```
 
+[The machines' pane](machines-pane.md) shows them too, in the crew's app, and cancels them.
+
 A job that waits on several machines is listed on each. It ends with 125 when a machine wasn't listed: not reached, or
 not trusted.
 

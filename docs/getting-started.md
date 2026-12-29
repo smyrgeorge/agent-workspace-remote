@@ -1,7 +1,7 @@
 # Getting started
 
-Agent workspace remote is being built. For now it has a shell command, which runs a command on another machine
-([what's planned](../README.md#status)).
+Agent workspace remote is being built. For now it has a shell command, which runs a command on another machine, and a
+pane in the crew's app with what each machine is doing ([what's planned](../README.md#status)).
 
 ## Requirements
 
@@ -46,7 +46,8 @@ With Doom Emacs, in `packages.el`:
 (require 'agent-workspace-remote)
 ```
 
-This loads Agent workspace too, and changes nothing else. The shell command asks your Emacs which machine to use, so its
+This loads Agent workspace too, and adds [the machines' pane](machines-pane.md) to its app: a bar on the stage, opened
+with `H`. The shell command asks your Emacs which machine to use, so its
 server has to run: `M-x server-start`, or `(server-start)` in your configuration.
 
 ## The command
@@ -57,3 +58,4 @@ server has to run: `M-x server-start`, or `(server-start)` in your configuration
    ([Checking a machine](machines.md#checking-a-machine)).
 4. Run a command there with `bin/agent-workspace-remote run`:
    [Running a command on another machine](run.md).
+5. Press `H` in the crew's app to see the machine and the jobs on it: [The machines' pane](machines-pane.md).

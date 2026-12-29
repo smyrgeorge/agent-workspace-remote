@@ -30,6 +30,9 @@ goes on when the connection drops, and stops on the machine when you interrupt i
 `bin/agent-workspace-remote check` says what a machine lacks before a job fails there
 ([Checking a machine](docs/machines.md#checking-a-machine)).
 
+In the crew's app, `H` opens [the machines' pane](docs/machines-pane.md): the processors' use, memory, disk and jobs of
+each machine, and of your own computer. You read a job's output there, and cancel it.
+
 **Planned,** in this order:
 
 1. A crew's flows running their steps on a machine.
@@ -92,6 +95,7 @@ machines](docs/machines.md), then trust each with `M-x agent-workspace-remote-tr
 
 - [Getting started](docs/getting-started.md)
 - [A project's machines](docs/machines.md)
+- [The machines' pane](docs/machines-pane.md)
 - [Running a command on another machine](docs/run.md)
 
 ## Development
