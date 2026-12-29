@@ -118,7 +118,9 @@
          (worktree (file-name-as-directory (concat (directory-file-name project) "-worktree")))
          (library (agent-workspace-remote-test-project "{\"version\": 2, \"agents\": []}"))
          (ssh (agent-workspace-remote-test-machine-ssh)))
-    (agent-workspace-remote-test-machine-call "git" "-C" project "worktree" "add" "--quiet" worktree)
+    (agent-workspace-remote-test-machine-call "git" "-C" project "worktree" "add" "--quiet"
+                                              ;; git 2.43 names the branch after it, a slash too.
+                                              (directory-file-name worktree))
     ;; Its own list isn't its project's.
     (agent-workspace-remote-test-list worktree '(:other (:host "host-other" :labels ["heavy"])))
     (agent-workspace-remote-test-trust project "one")
