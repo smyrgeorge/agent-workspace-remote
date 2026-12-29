@@ -973,7 +973,8 @@ wait_for_place() {  # wait_for_place: $at, the N of the first machine with a fre
     while [ "$n" -lt "$queues" ]; do
       if [ -n "${holders[$n]}" ]; then
         if over "$n"; then
-          note "${names[$n]}: the connection was lost while this job waited there"
+          # Another status: it said why itself.
+          [ "$over" -ne 255 ] || note "${names[$n]}: the connection was lost while this job waited there"
         else
           say_wait "$n"
           left=1
@@ -999,7 +1000,10 @@ take() {
   # Opened to read too: that waits for nobody, if its connection just ended.
   echo take 1<>"$tmp/queue.$1/hold"
   until grep -q "^$run ready " "$held"; do
-    ! over "$1" || fail "the connection to $machine was lost before the command began; it didn't run"
+    if over "$1"; then
+      [ "$over" -ne 255 ] || fail "the connection to $machine was lost before the command began; it didn't run"
+      fail "$machine can't take the files; the command didn't run"
+    fi
     say_wait "$1"
     sleep 0.1
   done

@@ -203,7 +203,8 @@ Neither by the folder's next job, which ends with 125, nor once it's gone."
     (agent-workspace-remote-test-run--there
      dir nil "sh" "-c" "mkdir ~/numbered && echo mine >~/numbered/1.txt && cd .. && rm -r jobs && ln -s ~/numbered jobs")
     (agent-workspace-remote-test-ends
-     (agent-workspace-remote-test-run--call machine dir "--on" "heavy" "--" "true") 125 "jobs is a link")
+     (agent-workspace-remote-test-run--call machine dir "--on" "heavy" "--" "true") 125
+     "jobs is a link.*\nagent-workspace-remote: buildbox can't take the files; the command didn't run\n\\'")
     (delete-directory dir t)
     (agent-workspace-remote-test-run--there other nil "true")
     (should (equal "mine" (agent-workspace-remote-test-run--on-machine machine "cat numbered/*")))))
