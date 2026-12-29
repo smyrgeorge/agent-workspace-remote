@@ -51,6 +51,34 @@ key, its SSH configuration and its `ssh').")
     (message "Skipped: no Docker here, and the tests' machine is a container")
     (ert-skip "No Docker here: the tests' machine is a container")))
 
+(defun agent-workspace-remote-test-machine--port ()
+  "A port of 127.0.0.1 that's free, as text.
+Named to Docker, which gives a machine restarted another one otherwise."
+  (let ((server (make-network-process :name "port" :server t :host "127.0.0.1" :service t :family 'ipv4)))
+    (unwind-protect (number-to-string (process-contact server :service))
+      (delete-process server))))
+
+(defun agent-workspace-remote-test-machine--wait (machine)
+  "Wait until MACHINE answers over SSH."
+  (let ((tries 0))
+    (while (not (eql 0 (call-process (expand-file-name "bin/ssh" (plist-get machine :dir)) nil nil nil
+                                     "-o" "ConnectTimeout=5" (plist-get machine :host) "true")))
+      (when (> (setq tries (1+ tries)) 100)
+        (error "The machine doesn't answer over SSH: %s"
+               (agent-workspace-remote-test-machine-docker "logs" (plist-get machine :id))))
+      (sleep-for 0.1))))
+
+(defun agent-workspace-remote-test-machine-restart (machine)
+  "Restart MACHINE, and wait until it answers over SSH again."
+  (agent-workspace-remote-test-machine-docker "restart" "--time" "1" (plist-get machine :id))
+  (agent-workspace-remote-test-machine--wait machine))
+
+(defun agent-workspace-remote-test-machine-logins (machine)
+  "How many connections MACHINE has accepted since it was made."
+  (with-temp-buffer
+    (call-process (agent-workspace-remote-test-machine--docker) nil t nil "logs" (plist-get machine :id))
+    (how-many "^Accepted publickey" (point-min))))
+
 (defun agent-workspace-remote-test-machine-start (&optional host)
   "A new machine, once it answers over SSH.  Skips the test without Docker.
 HOST: its name for ssh, \"buildbox\" without."
@@ -70,7 +98,8 @@ HOST: its name for ssh, \"buildbox\" without."
     (setq machine
           (plist-put machine :id
                      (agent-workspace-remote-test-machine-docker
-                      "run" "--detach" "--rm" "--publish" "127.0.0.1::22" "--env"
+                      "run" "--detach" "--rm" "--publish"
+                      (format "127.0.0.1:%s:22" (agent-workspace-remote-test-machine--port)) "--env"
                       (concat "AUTHORIZED_KEY=" (with-temp-buffer
                                                   (insert-file-contents (concat key ".pub"))
                                                   (string-trim (buffer-string))))
@@ -94,12 +123,7 @@ HOST: its name for ssh, \"buildbox\" without."
       (insert "#!/bin/sh\nexec " (shell-quote-argument (executable-find "ssh"))
               " -F " (shell-quote-argument config) " \"$@\"\n"))
     (set-file-modes ssh #o755)
-    (let ((tries 0))
-      (while (not (eql 0 (call-process ssh nil nil nil "-o" "ConnectTimeout=5" host "true")))
-        (when (> (setq tries (1+ tries)) 100)
-          (error "The machine doesn't answer over SSH: %s"
-                 (agent-workspace-remote-test-machine-docker "logs" (plist-get machine :id))))
-        (sleep-for 0.1)))
+    (agent-workspace-remote-test-machine--wait machine)
     machine))
 
 (defun agent-workspace-remote-test-machine ()
@@ -129,6 +153,17 @@ HOST: its name for ssh, \"buildbox\" without."
 (defun agent-workspace-remote-test-machine-path (machine)
   "PATH with MACHINE's `ssh' first."
   (concat (expand-file-name "bin" (plist-get machine :dir)) path-separator (getenv "PATH")))
+
+(defmacro agent-workspace-remote-test-with-machine (machine &rest body)
+  "Run BODY with MACHINE bound to a machine of its own, removed after."
+  (declare (indent 1))
+  `(let ((,machine (agent-workspace-remote-test-machine-start)))
+     (unwind-protect (progn ,@body)
+       (agent-workspace-remote-test-machine-remove ,machine))))
+
+(defun agent-workspace-remote-test-machine-exec (machine &rest command)
+  "Run COMMAND on MACHINE as root, not over SSH."
+  (apply #'agent-workspace-remote-test-machine-docker "exec" (plist-get machine :id) command))
 
 (provide 'agent-workspace-remote-test-machine)
 ;;; agent-workspace-remote-test-machine.el ends here

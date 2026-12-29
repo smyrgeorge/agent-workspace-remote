@@ -36,6 +36,9 @@
 # use, no machine for LABEL, none reached or trusted, no Emacs, the files not
 # sent, the connection lost), said on stderr. COMMAND never runs here instead.
 #
+# The connection to a machine is shared by all these commands, and closes
+# once unused for 5 minutes.
+#
 # Your Emacs runs, with its server (M-x server-start) and this package loaded.
 # A machine needs sh and rsync. The copy is kept there for the next run, in
 # ~/.cache/agent-workspace-remote/: only what changed is sent again, and what
@@ -365,10 +368,64 @@ machines() {
 
 # ====== THE MACHINE ======
 
-# Nothing of yours forwarded there, nothing asked, no wait without an end.
-# No option has a space: rsync's -e splits at them.
-SSH=(ssh -a -x -T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15
-     -o ClearAllForwardings=yes)
+# Nothing of yours forwarded there, nothing asked, no wait without an end,
+# whatever your ~/.ssh/config says. No option has a space: rsync's -e splits
+# at them. share_connection adds the shared connection's.
+SSH=(ssh -a -x -T -o BatchMode=yes -o ConnectTimeout=10 -o ConnectionAttempts=1
+     -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ClearAllForwardings=yes)
+
+private() {  # private DIR: a folder of yours that nobody else can enter, made if it isn't there
+  mkdir -m 700 "$1" 2>/dev/null
+  [ ! -L "$1" ] && [ -d "$1" ] && [ -O "$1" ] && chmod 700 "$1" 2>/dev/null
+}
+
+# share_connection: every ssh to a machine from now on, rsync's too, goes
+# over one connection, that of the commands before or a new one.
+share_connection() {
+  local dir=${XDG_RUNTIME_DIR:-}/aw-remote
+  command -v ssh >/dev/null || fail "no ssh here: it connects to the machine"
+  # A socket's path has at most 103 characters on macOS. ssh's %C takes 40 (a
+  # hash of the address, the port and the user), and 17 more as it's made.
+  # ssh would read more in a "%", and rsync in a space.
+  case $dir in
+    /aw-remote|[!/]*|*[!A-Za-z0-9/._-]*) dir="" ;;
+  esac
+  if [ -z "$dir" ] || [ "${#dir}" -gt 45 ] || ! private "$dir"; then
+    # Not in $TMPDIR, too long on macOS.
+    dir=/tmp/aw-remote-$(id -u)
+    private "$dir" || fail "$dir, for the connection's socket, isn't a folder of yours alone: remove it"
+  fi
+  SSH+=(-o ControlMaster=auto -o ControlPersist=300 -o "ControlPath=$dir/%C")
+}
+
+# connect: the connection to $host, there and answering. Status 1: $host isn't
+# reached. What ssh said is in $tmp/ssh.
+connect() {
+  local pid polls=0
+  : >"$tmp/ssh"
+  if "${SSH[@]}" -O check -- "$host" >/dev/null 2>&1 </dev/null; then
+    # It may be dead with ssh not knowing yet, once this computer slept or
+    # changed networks: a new one is tried before $host counts as not reached.
+    "${SSH[@]}" -- "$host" true >/dev/null 2>&1 </dev/null &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null && [ "$polls" -lt 200 ]; do
+      sleep 0.05
+      polls=$((polls + 1))
+    done
+    if kill "$pid" 2>/dev/null; then
+      wait "$pid" 2>/dev/null
+    else
+      wait "$pid" 2>/dev/null
+      [ $? -eq 255 ] || return 0
+    fi
+    # "stop", not "exit": another command's job on it goes on.
+    "${SSH[@]}" -O stop -- "$host" >/dev/null 2>&1 </dev/null
+  fi
+  # Its output in a file: an older ssh keeps it open as long as the
+  # connection, and whoever reads ours would wait for that.
+  "${SSH[@]}" -- "$host" true >/dev/null 2>"$tmp/ssh" </dev/null
+  [ $? -ne 255 ]
+}
 
 quoted() {  # quoted ARG...: ARGs as words for sh
   local arg q="'\\''"
@@ -526,6 +583,7 @@ run() {
   in_checkout "$folder" || fail "$folder isn't in a git checkout: git lists the files to send"
   [ -n "$project" ] || project=$folder
   new_tmp
+  share_connection
 
   local i=0
   while [ "$i" -lt "${#send[@]}" ]; do
@@ -554,8 +612,12 @@ run() {
     # The files as they are now, not as they were before the user answered.
     [ -z "$waited" ] || files_to_send
     prepare_script >"$tmp/prepare"
-    on_host "$tmp/prepare" >&2
-    status=$?
+    status=255
+    if connect; then
+      on_host "$tmp/prepare" >&2
+      status=$?
+    fi
+    cat "$tmp/ssh" >&2
     [ "$status" -eq 255 ] || break
     printf 'agent-workspace-remote: %s\n' "$machine can't be reached over SSH" >&2
     tried+=("$machine")

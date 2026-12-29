@@ -220,6 +220,7 @@ What runs on a remote machine is tested on a Docker container: a small Linux wit
 starts its own.
 
 - Its port is open on `127.0.0.1` only. Each has a key and an SSH configuration of its own, in the run's temp folder.
+- The commands' SSH connections have their sockets in the test Emacs's own folder in `/tmp`, and are closed as it exits.
 - The container, the key and the configuration go as the tests end, passed or failed. The image
   (`agent-workspace-remote-tests`) stays, for the next run: `docker rmi agent-workspace-remote-tests` removes it.
 - Without Docker, those tests are skipped, and the summary says why. `DOCKER` names another program, such as `podman`.

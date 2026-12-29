@@ -18,13 +18,21 @@ command in that copy, shows its output as it comes, and ends with the command's 
 
 - **Your Emacs runs,** with its server (`M-x server-start`) and Agent workspace remote loaded: it reads the project's
   list, and asks you [whether you trust the machine](machines.md#trusting-a-machine).
-- **What it needs:** `git`, `rsync` and `ssh` here, `sh` and `rsync` on the machine. You connect to it with a key, as it
-  never asks for a password.
+- **What it needs:** `git`, `rsync` and `ssh` here, `sh` and `rsync` on the machine. You connect to it with a key.
 - **The command** is run as it is, by no shell, and reads no input. For a pipe or a variable:
   `-- sh -c 'make 2>&1 | tail'`.
 - **Its `PATH`** is what `ssh HOST COMMAND` has there, often shorter than in a terminal: `-- sh -lc 'make test'` reads
   the machine's profile first.
-- Your SSH agent isn't forwarded, nor any port.
+
+## The connection
+
+- **One for all:** every command to a machine, `rsync`'s too, shares one SSH connection. It closes once unused for 5
+  minutes. A connection that was lost is opened again by the next command.
+- **Its socket** is in `$XDG_RUNTIME_DIR/aw-remote/`, or in `/tmp/aw-remote-UID/`, a folder that only you can read.
+- **Nothing is forwarded:** not your SSH agent, nor a port, nor X11, whatever your `~/.ssh/config` says.
+- **No question:** it never asks for a password, nor whether to accept a new machine's key. Connect once with
+  `ssh HOST` first.
+- **A machine that doesn't answer** is given up after 10 seconds, or 20 when it answered a command a moment ago.
 
 ## The files it sends
 
