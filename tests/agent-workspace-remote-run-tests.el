@@ -293,11 +293,16 @@ Its command runs neither there nor here."
 
 (ert-deftest agent-workspace-remote-run/files-not-sent ()
   "A sync that fails ends with 125, and the command doesn't run."
-  (let ((dir (agent-workspace-remote-test-run--repository "project" "a" "a")))
-    (agent-workspace-remote-test-run--there dir nil "chmod" "500" ".")
+  (let* ((dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
+         (machine (agent-workspace-remote-test-machine))
+         (copy (string-trim (agent-workspace-remote-test-run--there dir nil "pwd"))))
     (agent-workspace-remote-test-run--write dir "b" "b")
-    (agent-workspace-remote-test-run--fails
-     (agent-workspace-remote-test-machine) dir "buildbox: the files couldn't be sent")))
+    ;; Root's, not read-only: GNU rsync makes a folder of its own user's
+    ;; writable, and sends the files (macOS's fails).
+    (agent-workspace-remote-test-machine-exec machine "chown" "root" copy)
+    (unwind-protect
+        (agent-workspace-remote-test-run--fails machine dir "buildbox: the files couldn't be sent")
+      (agent-workspace-remote-test-machine-exec machine "chown" "builder" copy))))
 
 (ert-deftest agent-workspace-remote-run/a-file-not-deleted ()
   "A file deleted here that can't be deleted there ends it with 125.
