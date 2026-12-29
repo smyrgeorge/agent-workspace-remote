@@ -85,6 +85,24 @@ So it does when the shared connection is dead and nothing here knows it."
           (runs)
           (should (equal (- (agent-workspace-remote-test-machine-logins machine) before) 1)))))))
 
+(ert-deftest agent-workspace-remote-connection/two-at-once ()
+  "What ssh says when another job opened the connection first isn't shown.
+What else it says is."
+  (let* ((project (agent-workspace-remote-test-buildbox-project))
+         (dir (make-temp-file (expand-file-name "ssh-" agent-workspace-remote-test-tmp) t))
+         (ssh (expand-file-name "ssh" dir)))
+    (with-temp-file ssh
+      (insert "#!/bin/sh\ncase \" $* \" in *' -O '*) exit 255 ;; *' true ') ;; *) exec "
+              (shell-quote-argument
+               (expand-file-name "bin/ssh" (plist-get (agent-workspace-remote-test-machine) :dir)))
+              " \"$@\" ;; esac\n"
+              "printf 'ControlSocket /tmp/x/y already exists, disabling multiplexing\\r\\n' >&2\n"
+              "echo 'Welcome' >&2\n"))
+    (set-file-modes ssh #o755)
+    (let ((run (agent-workspace-remote-test-command (concat dir path-separator (getenv "PATH")) project
+                                                    "run" "--on" "heavy" "--" "echo" "ran")))
+      (should (equal run '(:status 0 :out "ran\n" :err "Welcome\n"))))))
+
 (ert-deftest agent-workspace-remote-connection/no-answer ()
   "A machine that takes the connection and says nothing: 125, in time."
   (agent-workspace-remote-test-with-machine machine

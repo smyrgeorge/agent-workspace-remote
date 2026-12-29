@@ -1124,7 +1124,8 @@ run() {
       lock
       status=$?
     fi
-    cat "$tmp/ssh" >&2
+    # Another job opened the shared connection at the same time: that's fine.
+    grep -v '^ControlSocket .* already exists, disabling multiplexing' "$tmp/ssh" >&2
     [ "$status" -eq 255 ] || break
     printf 'agent-workspace-remote: %s\n' "$machine can't be reached over SSH" >&2
     tried+=("$machine")
