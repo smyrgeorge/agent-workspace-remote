@@ -21,14 +21,15 @@ you're asked before a machine is first used ([A project's machines](docs/machine
 bin/agent-workspace-remote run --on heavy -- make test
 ```
 
-Each folder has a copy of its own on a machine, one job at a time in it, and `--get` brings files back from it.
+Each folder has a copy of its own on a machine, one job at a time in it, and `--get` brings files back from it. A job
+goes on when the connection drops, and stops on the machine when you interrupt it or it takes too long.
 
 `bin/agent-workspace-remote check` says what a machine lacks before a job fails there
 ([Checking a machine](docs/machines.md#checking-a-machine)).
 
 **Planned,** in this order:
 
-1. Jobs that survive a dropped connection, and stop on the machine when you cancel them.
+1. A limit on how many jobs a machine takes at once.
 2. A crew's flows running their steps on a machine.
 3. Agents working on a machine.
 

@@ -78,11 +78,17 @@ Its process, for `agent-workspace-remote-test-command-end'."
          "run" "--project" (agent-workspace-remote-test-run--project) "--on" "heavy" args))
 
 (defun agent-workspace-remote-test-run--says (process text)
-  "Wait until PROCESS, a command started, has TEXT, a regexp, in its output."
-  (agent-workspace-remote-test-wait
-   (lambda () (with-current-buffer (process-buffer process)
-                (save-excursion (goto-char (point-min)) (re-search-forward text nil t))))
-   (format "The command didn't say %s: %s" text (agent-workspace-remote-test-command-err process))))
+  "Wait until PROCESS, a command started, has TEXT, a regexp, in its output.
+It fails at once if PROCESS ended without."
+  (cl-flet ((said ()
+              (with-current-buffer (process-buffer process)
+                (save-excursion (goto-char (point-min)) (re-search-forward text nil t)))))
+    (agent-workspace-remote-test-wait (lambda () (or (said) (not (process-live-p process))))
+                                      (format "The command didn't say %s in time" text))
+    (while (accept-process-output process 0.05))
+    (unless (said)
+      (ert-fail (format "The command ended without saying %s: %s" text
+                        (agent-workspace-remote-test-command-err process))))))
 
 (defun agent-workspace-remote-test-run--on-machine (machine script &rest args)
   "The output of SCRIPT run on MACHINE by sh with ARGS, as its user, not over SSH."

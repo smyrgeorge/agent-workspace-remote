@@ -30,6 +30,12 @@
 #                                there. No link leads it out of DIR.
 #                                Another job of DIR is waited for: they have
 #                                the same copy.
+#                                COMMAND goes on there if the connection
+#                                drops: it's tried again for 5 minutes, and
+#                                the output goes on where it stopped.
+#                                Interrupted (Ctrl-C, TERM, HUP), it stops
+#                                COMMAND there, and all that it started. So
+#                                does the machine's "timeout_minutes".
 #                                COMMAND is run as it is, by no shell: for a
 #                                pipe or a variable, sh -c '...'
 #   agent-workspace-remote machines [--on LABEL] [--project DIR]
@@ -51,10 +57,12 @@
 #                                the user trusts are connected to, and
 #                                nothing is changed there.
 #
-# Exit status: COMMAND's own; 125 when it's this command that failed (a wrong
-# use, no machine for LABEL, none reached or trusted, no Emacs, the files not
-# sent, those of --get not brought back though COMMAND ended with 0, the
-# connection lost), said on stderr. COMMAND never runs here instead.
+# Exit status: COMMAND's own; 124 when it was stopped as it took longer than
+# the machine's "timeout_minutes"; 130 when this command was interrupted; 125
+# when it's this command that failed (a wrong use, no machine for LABEL, none
+# reached or trusted, no Emacs, the files not sent, those of --get not brought
+# back though COMMAND ended with 0, the connection lost for good), said on
+# stderr. COMMAND never runs here instead.
 # check's: 0 nothing is missing, 1 something is, 125 a machine wasn't checked.
 # machines --copies: 125 when a machine's couldn't be listed.
 #
@@ -77,6 +85,8 @@ fail() {  # fail MESSAGE: said, and exit with the status that's no command's
   printf 'agent-workspace-remote: %s\n' "$1" >&2
   exit 125
 }
+
+note() { printf 'agent-workspace-remote: %s\n' "$1" >&2; }
 
 unsent() {  # unsent NAME WHY: a file of --send's left out, said once
   # The files are listed again once the user answered, or another job ended.
@@ -395,7 +405,13 @@ project_is() {  # project_is DIR: --project's, else the one whose machines count
 new_tmp() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-workspace-remote.XXXXXXXXXX") || fail "no temp folder"
   trap 'release; rm -rf "$tmp"' EXIT
+  trap interrupted INT TERM HUP
+}
+
+interrupted() {  # a second signal doesn't wait for the machine
   trap 'exit 130' INT TERM HUP
+  stop_job
+  exit 130
 }
 
 machines() {
@@ -511,7 +527,8 @@ on_host() { "${SSH[@]}" -- "$host" "exec sh -s ${2:-}" <"$1"; }
 #   jobs/                            a ticket for each job that has the copy
 #                                    or waits for it (tickets_script)
 #   sent                             the names the last job sent
-#   status                           how the last job ended
+#   runs/RUN/                        a job's output, and how it ended, until
+#                                    it's all here (job_script)
 root=.cache/agent-workspace-remote
 
 copy_name() {  # copy_name FOLDER: the name of its copy, the same each time
@@ -688,8 +705,12 @@ for other in "$root"/.gone-*; do
   ! ours "$other" || echo "$run left"
 done
 echo "$run ready $ticket $queued"
-while read -r _; do touch -c "$ticket"; done
-# Its command may go on without the connection, and has the copy till it ends.
+while read -r word; do
+  touch -c "$ticket"
+  # Killed there, not cut off: nobody comes back for how its command ended.
+  [ "$word" != gone ] || [ ! -d "$copy/runs/$run" ] || : >"$copy/runs/$run/gone"
+done
+# Its command goes on without the connection, and has the copy till it ends.
 processes
 case $ps in *" aw-remote-job-$run"*) ;; *) rm -f "$ticket" ;; esac
 exit 0
@@ -714,6 +735,7 @@ lock() {
   (
     cat "$tmp/lock" >&9
     while kill -0 $$ 2>/dev/null && echo >&9; do sleep 5 9>&-; done
+    echo gone >&9
   ) >/dev/null 2>&1 </dev/null &
   beat=$!
   while ! grep -q "^$run ready " "$tmp/held"; do
@@ -806,34 +828,6 @@ EOS
   printf '/\nexit 0\n}\n'
 }
 
-# COMMAND run in the copy, its status kept in a file too: ssh ends with 255
-# both for a lost connection and for a command that did.
-job_script() {
-  assigned copy "$copy"
-  assigned machine "$machine"
-  assigned run "$run"
-  assigned ticket "$ticket"
-  cat <<'EOS'
-main() {
-  unset CDPATH
-  cd && [ ! -e "$ticket" ] && {
-    printf 'agent-workspace-remote: %s: another job took over the copy; the command did not run\n' "$machine" >&2
-    exit 125
-  }
-  cd && cd "$copy/files" || {
-    printf 'agent-workspace-remote: %s: the copy, ~/%s, is gone\n' "$machine" "$copy" >&2
-    exit 125
-  }
-  (exec "$@") </dev/null
-  status=$?
-  printf '%s %s\n' "$run" "$status" >"$HOME/$copy/status"
-  exit "$status"
-}
-{
-EOS
-  printf 'main%s\n}\n' "$(quoted "$@")"
-}
-
 send_files() {  # send_files OPTION NAMES: $folder's NAMES there, links as OPTION says
   [ -s "$2" ] || return 0
   # --force: a file takes the place of a folder a build has filled. ./ before
@@ -842,6 +836,339 @@ send_files() {  # send_files OPTION NAMES: $folder's NAMES there, links as OPTIO
   sed 's|^|./|' "$2" | tr '\n' '\0' |
     rsync "$1" -ptz --force --from0 --files-from=- -e "${SSH[*]}" "$folder/" "$host:$copy/files/" ||
     fail "$machine: the files couldn't be sent (rsync's exit status: ${PIPESTATUS[2]}); the command didn't run"
+}
+
+# ====== THE JOB ======
+
+# COMMAND runs there without a connection: a shell of ours starts it, watches
+# it, and writes in runs/RUN/ of the copy:
+#   out, err   its output
+#   pid        its process
+#   status     how it ended: its exit status, or why it was stopped, a word
+# And it reads there what this command says:
+#   heard      changed each time this command asks for more
+#   stop       to stop COMMAND
+#   done       the output and the files are here: runs/RUN/ can go
+#   gone       this command was killed
+# It has the copy (its name in ps) until one of the last three, or until this
+# command wasn't heard of for $quiet seconds: a connection that comes back
+# finds the output and the files of --get.
+
+# How long a lost connection is tried again, in seconds. The tests' is shorter.
+reconnect=${AGENT_WORKSPACE_REMOTE_RECONNECT:-300}
+case $reconnect in ""|*[!0-9]*) reconnect=300 ;; esac
+# How long the machine waits: longer, as this command sees only after 45 to 60
+# seconds that the connection is lost, and its last try takes 20.
+quiet=$((reconnect + (reconnect < 120 ? reconnect : 120)))
+
+in_minutes() {  # in_minutes SECONDS: "5 minutes"
+  if [ "$1" -lt 120 ]; then printf '%s seconds' "$1"; else printf '%s minutes' "$((($1 + 59) / 60))"; fi
+}
+
+NAP='nap() { sleep 0.2 2>/dev/null || sleep 1; }'  # not every sleep takes a fraction
+
+job_script() {  # job_script COMMAND [ARG...]
+  assigned copy "$copy"
+  assigned machine "$machine"
+  assigned run "$run"
+  assigned ticket "$ticket"
+  assigned limit "$((${minutes:-0} * 60))"
+  assigned quiet "$quiet"
+  printf '%s\n' "$NAP"
+  cat <<'EOS'
+no() { printf 'agent-workspace-remote: %s\n' "$machine: $1; the command did not run" >&2; exit 125; }
+# The seconds since the last time, in $step. A machine that slept, or whose
+# clock was set, counts as one: neither is the job's time.
+tick() {
+  now=$(date +%s)
+  step=$((now - last)) last=$now
+  if [ "$step" -lt 0 ] || [ "$step" -gt 30 ]; then step=1; fi
+}
+hear() {  # $silent: for how long nothing was asked
+  word=''
+  [ ! -f "$dir/heard" ] || read -r word <"$dir/heard"
+  if [ "$word" = "$heard" ]; then silent=$((silent + step)); else silent=0 heard=$word; fi
+}
+# $pids: the job's processes. Those of $groups, those under $root, and with
+# $all those with its mark in their environment, which a daemon keeps (/proc:
+# Linux). A group met on the way counts whole. Never ours, in $$'s group.
+members() {
+  set --
+  [ -z "$all" ] || set -- $(grep -lF "AGENT_WORKSPACE_REMOTE_JOB=$run" /proc/[0-9]*/environ 2>/dev/null)
+  found=$(ps -A -o pid= -o ppid= -o pgid= -o stat= | awk -v roots="$root $*" -v groups="$groups" -v self=$$ '
+    BEGIN {
+      n = split(roots, names, " ")
+      for (i = 1; i <= n; i++) { gsub(/[^0-9]/, "", names[i]); root[names[i]] = 1 }
+      n = split(groups, names, " ")
+      for (i = 1; i <= n; i++) whole[names[i]] = 1
+    }
+    $1 == self { own = $3 }
+    $4 !~ /^Z/ { parent[$1] = $2; group[$1] = $3 }
+    END {
+      delete whole[own]
+      do {
+        more = 0
+        for (pid in parent) {
+          if ((pid in ours) || !((pid in root) || (parent[pid] in ours) || (group[pid] in whole))) continue
+          ours[pid] = more = 1
+          if (group[pid] != own) whole[group[pid]] = 1
+        }
+      } while (more)
+      for (pid in ours) printf " %s", pid
+      printf "/"
+      for (id in whole) printf " %s", id
+    }')
+  pids=${found%%/*} groups=${found#*/}
+}
+stop_all() {  # all of $pids: told to end, and killed after 5 seconds
+  rounds=0 told=' '
+  while members; [ -n "$pids" ] && [ "$rounds" -lt 100 ]; do
+    rounds=$((rounds + 1))
+    for pid in $pids; do
+      if [ "$rounds" -gt 25 ]; then
+        kill -KILL "$pid"
+      else
+        case $told in *" $pid "*) ;; *) told="$told$pid "; kill -TERM "$pid" ;; esac
+      fi
+    done
+    nap
+  done
+}
+# The command stopped, with all it started, when it has to be. Whoever makes
+# `ending' first, this or the command's end, says how it ended.
+watch() {
+  spent=0 silent=0 heard='' last=$(date +%s)
+  while :; do
+    nap
+    tick
+    hear
+    spent=$((spent + step))
+    if [ -e "$dir/stop" ]; then
+      why=stopped
+    elif [ "$limit" -gt 0 ] && [ "$spent" -ge "$limit" ]; then
+      why=timeout
+    elif [ "$silent" -ge "$quiet" ]; then
+      why=silent
+    else
+      continue
+    fi
+    mkdir "$dir/ending" || exit 0
+    echo "$why" >"$dir/why"
+    tries=0
+    until [ -s "$dir/pid" ] || [ "$tries" -ge 25 ]; do tries=$((tries + 1)); nap; done
+    root=$(cat "$dir/pid") groups='' all=1
+    stop_all
+    exit 0
+  done
+}
+main() {
+  unset CDPATH
+  cd || no "no home folder there"
+  [ -e "$ticket" ] || no "another job took over the copy"
+  [ ! -L "$copy/runs" ] || no "~/$copy/runs is a link, and nothing is deleted through one: remove it"
+  dir=$HOME/$copy/runs/$run
+  # The copy is ours: no job of theirs is left.
+  for old in "$copy/runs"/*; do
+    [ "$old" = "$copy/runs/$run" ] || rm -rf "$old"
+  done
+  mkdir -p "$copy/runs" && mkdir "$dir" && : >"$dir/out" && : >"$dir/err" || no "~/$copy/runs can't be written"
+  cd "$copy/files" || no "the copy, ~/$copy, is gone"
+  echo "$run started"
+  exec </dev/null >/dev/null 2>&1
+  watch &
+  watcher=$!
+  # A process group of its own. Not every sh's `set -m' works without a
+  # terminal, and not every system has setsid. In the foreground: in the
+  # background sh would have it ignore INT.
+  begin='echo "$$" >"$0"; exec "$@"'
+  if command -v setsid; then
+    AGENT_WORKSPACE_REMOTE_JOB=$run setsid sh -c "$begin" "$dir/pid" "$@" >"$dir/out" 2>"$dir/err"
+  else
+    set -m
+    AGENT_WORKSPACE_REMOTE_JOB=$run sh -c "$begin" "$dir/pid" "$@" >"$dir/out" 2>"$dir/err"
+  fi
+  end=$?
+  if mkdir "$dir/ending"; then
+    kill "$watcher"
+    # What it left in the background may still write its last output. Then the
+    # copy is the next job's.
+    root='' groups=$(cat "$dir/pid") all='' rounds=0
+    while members; [ -n "$pids" ] && [ "$rounds" -lt 25 ]; do rounds=$((rounds + 1)); nap; done
+    stop_all
+  else
+    wait "$watcher"
+    end=$(cat "$dir/why")
+  fi
+  echo "$end" >"$dir/status.part" && mv "$dir/status.part" "$dir/status"
+  silent=0 heard='' last=$(date +%s)
+  until [ -e "$dir/done" ] || [ -e "$dir/stop" ] || [ -e "$dir/gone" ]; do
+    [ "$silent" -lt "$quiet" ] || exit 0
+    nap
+    tick
+    hear
+  done
+  rm -rf "$dir"
+  exit 0
+}
+{
+EOS
+  printf 'main%s\n}\n' "$(quoted "$@")"
+}
+
+# What's new since $out_at and $err_at, at most 4 MB of each: "RUN new OUT ERR
+# END", the numbers of bytes that follow, and once they're the last, how it
+# ended. It waits for something new, 10 seconds at most.
+more_script() {
+  assigned copy "$copy"
+  assigned run "$run"
+  assigned asked "$asks"
+  assigned out_at "$out_at"
+  assigned err_at "$err_at"
+  printf '%s\n' "$NAP"
+  cat <<'EOS'
+new() {  # new FILE FROM: $new, how many bytes to send
+  new=$(($(wc -c <"$1") - $2))
+  if [ "$new" -gt 4194304 ]; then new=4194304 last=''; fi
+}
+main() {
+  cd && cd "$copy/runs/$run" || {
+    # Never begun, and from now on it can't be.
+    cd && mkdir -p "$copy/runs" && mkdir "$copy/runs/$run"
+    echo "$run new 0 0 none"
+    exit 0
+  }
+  echo "$asked" >heard
+  end='' tries=0
+  case $(ps -A -o args=) in *" aw-remote-job-$run"*) ;; *) end=lost ;; esac
+  while :; do
+    # Before the sizes: once it ended, they grow no more.
+    [ ! -f status ] || read -r end <status
+    [ -n "$end" ] || nap
+    last=$end
+    new out "$out_at"
+    out=$new
+    new err "$err_at"
+    tries=$((tries + 1))
+    [ -z "$end" ] && [ "$((out + new))" -eq 0 ] && [ "$tries" -lt 50 ] || break
+  done
+  echo "$run new $out $new $last"
+  [ "$out" -eq 0 ] || tail -c "+$((out_at + 1))" out | head -c "$out"
+  [ "$new" -eq 0 ] || tail -c "+$((err_at + 1))" err | head -c "$new"
+  exit 0
+}
+{
+main
+}
+EOS
+}
+
+# WORD, "stop" or "done", said to our shell there, and its end waited for.
+# Status 1: it's still there.
+end_script() {  # end_script WORD
+  assigned copy "$copy"
+  assigned run "$run"
+  assigned word "$1"
+  printf '%s\n' "$NAP"
+  cat <<'EOS'
+{
+cd && cd "$copy" || exit 0
+# Not begun yet: it can't be any more.
+[ "$word" != stop ] || { mkdir -p runs && mkdir "runs/$run" 2>/dev/null; }
+[ ! -d "runs/$run" ] || : >"runs/$run/$word"
+tries=0
+while case $(ps -A -o args=) in *" aw-remote-job-$run"*) ;; *) exit 0 ;; esac; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 125 ] || exit 1
+  nap
+done
+}
+EOS
+}
+
+pause() { sleep "$1" & wait $!; }  # pause SECONDS: a signal ends it, as it wouldn't sleep
+
+start_job() {  # start_job COMMAND [ARG...]: begun on $host, which has it from now on
+  local pid status
+  job_script "$@" >"$tmp/job"
+  : >"$tmp/started"
+  started=1
+  # Your ssh may send the locale along: yours, for COMMAND.
+  (
+    if [ -n "$locale" ]; then LC_ALL=$locale; else unset LC_ALL; fi
+    exec "${SSH[@]}" -- "$host" "exec sh -s aw-remote-job-$run"
+  ) <"$tmp/job" >"$tmp/started" 2>"$tmp/ssh" &
+  pid=$!
+  until grep -q "^$run started\$" "$tmp/started"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid"
+      status=$?
+      # Lost meanwhile: whether it began is seen there.
+      [ "$status" -ne 255 ] || return 0
+      started=""
+      cat "$tmp/ssh" >&2
+      fail "$machine can't run the command (exit status $status)"
+    fi
+    pause 0.05
+  done
+  # The job needs it no more.
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+}
+
+show_new() {  # show_new OUT ERR: those bytes at the end of $tmp/new-output, shown
+  # Counted from its end: a login shell may print before.
+  [ "$1" -eq 0 ] || tail -c "$(($1 + $2))" "$tmp/new-output" | head -c "$1" || return 1
+  [ "$2" -eq 0 ] || tail -c "$2" "$tmp/new-output" >&2
+}
+
+# follow: the job's output shown as it comes, until its end, in $end. A lost
+# connection is tried again; only what came whole is shown, and asked for no
+# more.
+follow() {
+  local pid status out_at=0 err_at=0 out err lost="" line
+  while :; do
+    asks=$((asks + 1))
+    more_script >"$tmp/more"
+    on_host "$tmp/more" >"$tmp/new-output" 2>"$tmp/ssh" &
+    pid=$!
+    wait "$pid"
+    status=$?
+    line=$(sed -n "/^$run new /{s///p;q;}" "$tmp/new-output")
+    if [ "$status" -eq 0 ] && [ -n "$line" ]; then
+      [ -z "$lost" ] || note "$machine: connected again"
+      lost=""
+      read -r out err end <<<"$line"
+      if ! show_new "$out" "$err"; then
+        stop_job
+        fail "the output can't be written here: the command was stopped on $machine"
+      fi
+      out_at=$((out_at + out)) err_at=$((err_at + err))
+      [ -z "$end" ] || return 0
+      continue
+    fi
+    if [ -z "$lost" ]; then
+      lost=$SECONDS
+      note "the connection to $machine was lost; trying again for $(in_minutes "$reconnect"), as the command goes on there"
+    elif [ $((SECONDS - lost)) -ge "$reconnect" ]; then
+      fail "the connection to $machine was lost, and didn't come back in $(in_minutes "$reconnect"): the command may still run there, and how it ends isn't known. The machine stops it once it hasn't heard from here for $(in_minutes "$quiet")"
+    else
+      pause 2
+    fi
+    connect >/dev/null 2>&1 &
+    wait $!
+  done
+}
+
+stop_job() {  # the job stopped on $host, if it was begun, as this command ends before it
+  [ -n "$started" ] || return 0
+  started=""
+  note "stopping the command on $machine"
+  end_script stop >"$tmp/stop"
+  if ! connect; then
+    note "$machine can't be reached: the command may still run there, until it hasn't heard from here for $(in_minutes "$quiet")"
+  elif ! on_host "$tmp/stop" >/dev/null 2>&1; then
+    note "$machine didn't say that the command was stopped: it may still run there"
+  fi
 }
 
 # ====== THE FILES BROUGHT BACK ======
@@ -1058,7 +1385,7 @@ copies_on() {  # copies_on NAME: the copies there, said. Status 2: they can't be
 
 run() {
   local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--project DIR] -- COMMAND [ARG...]'
-  local label="" project="" folder=. send=() get=() path status name machine="" host="" tried=() i got=0
+  local label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" end="" tried=() i got=0
   while [ $# -gt 0 ]; do
     # --NAME=VALUE is --NAME VALUE.
     case $1 in --on=*|--folder=*|--send=*|--get=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
@@ -1114,8 +1441,9 @@ run() {
 
   while :; do
     ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
-    { read -r _; read -r machine; read -r host; } <"$asked/reply"
-    tail -n +4 "$asked/reply" >"$tmp/project-send"
+    { read -r _; read -r machine; read -r host; read -r minutes; } <"$asked/reply"
+    case $minutes in *[!0-9]*) fail "Emacs has another version of agent-workspace-remote loaded" ;; esac
+    tail -n +5 "$asked/reply" >"$tmp/project-send"
     # Before a machine is connected to, as a file may not be one to send; and
     # as they are now, not as they were before the user answered.
     [ "${#tried[@]}" -gt 0 ] && [ -z "$waited" ] || files_to_send
@@ -1138,23 +1466,26 @@ run() {
   send_files -l "$tmp/plain"
   send_files -L "$tmp/followed"
 
-  job_script "$@" >"$tmp/job"
-  # Your ssh may send the locale along: yours, for COMMAND.
-  (
-    if [ -n "$locale" ]; then LC_ALL=$locale; else unset LC_ALL; fi
-    on_host "$tmp/job" "aw-remote-job-$run"
-  )
-  status=$?
-  if [ "$status" -eq 255 ]; then
-    printf 'cd && cat %s/status\n' "$copy" >"$tmp/status"
-    [ "$(on_host "$tmp/status" 2>/dev/null | tail -n 1)" = "$run 255" ] ||
-      fail "the connection to $machine was lost: the command may still run there, and how it ends isn't known"
-  fi
+  start_job "$@"
+  follow
+  case $end in
+    timeout)
+      note "$machine: the command took longer than $(in_minutes $((minutes * 60))) (timeout_minutes), and was stopped"
+      status=124 ;;
+    silent) fail "$machine stopped the command, as it hadn't heard from here for $(in_minutes "$quiet")" ;;
+    none) fail "the connection to $machine was lost before the command began; it didn't run" ;;
+    *[!0-9]*) fail "$machine: the command is gone, and how it ended isn't known: was the machine started again?" ;;
+    *) status=$end ;;
+  esac
   if [ "${#get[@]}" -gt 0 ] && ! get_files; then
     printf 'agent-workspace-remote: %s\n' \
       "$machine: the files couldn't all be brought back; the command's exit status: $status" >&2
     got=1
   fi
+  # The copy is another job's to take.
+  end_script "done" >"$tmp/done"
+  on_host "$tmp/done" >/dev/null 2>&1
+  started=""
   remove_copies
   # The command's failure says more than ours.
   [ "$got" -eq 0 ] || [ "$status" -ne 0 ] || exit 125
@@ -1300,7 +1631,7 @@ check() {
 # Names compared and sorted as bytes.
 locale=${LC_ALL:-}
 export LC_ALL=C
-lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" holder="" beat="" ticket="" queued="" job="" told_unsent=$nl
+lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" holder="" beat="" ticket="" queued="" job="" started="" told_unsent=$nl
 [ $# -gt 0 ] || { usage >&2; exit 125; }
 case $1 in
   -h|--help|help) usage ;;

@@ -34,8 +34,8 @@
 ;;        The project's machines as JSON, those with LABEL if it isn't empty.
 ;;   machine PROJECT-DIR LABEL [TRIED...]
 ;;        The first machine with LABEL that isn't one of TRIED, trusted:
-;;        its name, its host, then each path that the project's `send'
-;;        names, a line each.
+;;        its name, its host, its `timeout_minutes' (empty: none), then each
+;;        path that the project's `send' names, a line each.
 ;;   check PROJECT-DIR NAME
 ;;        What to check: the commands the project needs, on a line; then its
 ;;        machines, or NAME alone if it isn't empty, a line each: its name,
@@ -172,7 +172,8 @@ already."
      ((not machine)
       (agent-workspace-remote--request-fail "%s" (agent-workspace-remote--no-machine project machines label tried)))
      ((agent-workspace-remote--trusted-p project machine)
-      (apply #'agent-workspace-remote--write dir "reply" "ok" name (plist-get machine :host) send)
+      (apply #'agent-workspace-remote--write dir "reply" "ok" name (plist-get machine :host)
+             (format "%s" (or (plist-get machine :timeout-minutes) "")) send)
       t)
      ((not (member project (agent-workspace-crews)))
       (agent-workspace-remote--request-fail

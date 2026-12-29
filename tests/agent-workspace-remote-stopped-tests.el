@@ -1,0 +1,80 @@
+;;; agent-workspace-remote-stopped-tests.el --- Tests for Agent workspace remote: a job stopped  -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; A job is stopped on the machine, with all it started, when its command here
+;; is interrupted, and when it takes longer than the machine's time limit.
+
+;;; Code:
+
+(require 'agent-workspace-remote-test-helper)
+(require 'agent-workspace-remote-test-machine)
+(require 'agent-workspace-remote-test-emacs)
+(require 'agent-workspace-remote-test-run)
+(require 'agent-workspace-remote-test-jobs)
+
+(defun agent-workspace-remote-test-jobs--interrupted (machine)
+  "A run on MACHINE interrupted, by each signal, leaves none of its job there."
+  (let ((runs (cl-loop for signal in '(INT TERM HUP)
+                       for seconds from 1601
+                       collect (list signal seconds
+                                     (agent-workspace-remote-test-run--start
+                                      machine (agent-workspace-remote-test-run--repository "project" "a" "a")
+                                      "--" "sh" "-c" (agent-workspace-remote-test-jobs--family seconds))))))
+    (pcase-dolist (`(,_ ,seconds ,run) runs)
+      (agent-workspace-remote-test-run--says run "started")
+      (should-not (equal "" (agent-workspace-remote-test-jobs--left machine (format "sleep %d" seconds)))))
+    (pcase-dolist (`(,signal ,_ ,run) runs) (signal-process run signal))
+    (pcase-dolist (`(,signal ,seconds ,run) runs)
+      (let ((end (agent-workspace-remote-test-command-end run)))
+        (should (equal (list signal 130 "started\n") (list signal (plist-get end :status) (plist-get end :out))))
+        (should (equal (plist-get end :err) "agent-workspace-remote: stopping the command on buildbox\n"))
+        ;; At once: it ended only when they had.
+        (should (equal "" (agent-workspace-remote-test-jobs--left machine (format "sleep %d" seconds))))))))
+
+(ert-deftest agent-workspace-remote-stopped/interrupted ()
+  "Interrupted, by each signal, a run leaves no process of its job there."
+  (agent-workspace-remote-test-jobs--interrupted (agent-workspace-remote-test-machine)))
+
+(ert-deftest agent-workspace-remote-stopped/interrupted-without-setsid ()
+  "So it does on a machine that has no setsid."
+  (agent-workspace-remote-test-with-machine machine
+    ;; The tests' jobs call it: theirs is in their own PATH.
+    (agent-workspace-remote-test-machine-exec machine "sh" "-c" "mkdir /opt/bin && mv \"$(command -v setsid)\" /opt/bin/")
+    (let ((process-environment process-environment))
+      (cl-letf* ((family (symbol-function 'agent-workspace-remote-test-jobs--family))
+                 ((symbol-function 'agent-workspace-remote-test-jobs--family)
+                  (lambda (seconds) (concat "PATH=$PATH:/opt/bin; " (funcall family seconds)))))
+        (agent-workspace-remote-test-jobs--interrupted machine)))))
+
+(ert-deftest agent-workspace-remote-stopped/past-its-time ()
+  "A job past its machine's timeout_minutes: 124, said, and none of it left.
+Its files come back.  One whose command here was killed is stopped too."
+  (agent-workspace-remote-test-with-machine machine
+    (let* ((project (agent-workspace-remote-test-project
+                     '(:buildbox (:host "buildbox" :labels ["heavy"] :timeout_minutes 1))))
+           (path (agent-workspace-remote-test-machine-path machine)))
+      (agent-workspace-remote-test-trust project "buildbox")
+      (cl-flet ((start (seconds)
+                  (let ((dir (agent-workspace-remote-test-run--repository "project" "a" "a")))
+                    (cons dir (agent-workspace-remote-test-command-start
+                               path dir "run" "--project" project "--on" "heavy" "--get" "made" "--" "sh" "-c"
+                               (concat "echo x >made; " (agent-workspace-remote-test-jobs--family seconds)))))))
+        (let ((killed (cdr (start 1701)))
+              (run (start 1702)))
+          (dolist (one (list killed (cdr run))) (agent-workspace-remote-test-run--says one "started"))
+          (signal-process killed 'KILL)
+          ;; Longer than a wait of the tests'.
+          (sleep-for 45)
+          (should-not (equal "" (agent-workspace-remote-test-jobs--left machine "sleep 1702")))
+          (let ((end (agent-workspace-remote-test-command-end (cdr run))))
+            (should (equal (list 124 "started\n") (list (plist-get end :status) (plist-get end :out))))
+            (should (string-match-p "buildbox: the command took longer than 60 seconds (timeout_minutes), and was stopped"
+                                    (plist-get end :err))))
+          (should (equal "" (agent-workspace-remote-test-jobs--left machine "sleep 1702")))
+          (should (file-exists-p (expand-file-name "made" (car run))))
+          (agent-workspace-remote-test-jobs--none-left machine "sleep 1701")
+          (delete-process killed))))))
+
+(provide 'agent-workspace-remote-stopped-tests)
+;;; agent-workspace-remote-stopped-tests.el ends here

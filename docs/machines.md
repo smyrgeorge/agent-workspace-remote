@@ -39,7 +39,7 @@ for. `send` is optional too: the ignored paths that every job needs in its copy
 | `host` | The machine, as `ssh HOST` takes it. Required. Use an alias of your `~/.ssh/config`, so that no address or user name is in a committed file. |
 | `labels` | What a job can ask for. Without any, no job gets the machine. |
 | `max_jobs` | How many jobs it takes at once. Checked, but not used yet. |
-| `timeout_minutes` | How long a job may take there. Checked, but not used yet. |
+| `timeout_minutes` | How long a job's command may take there, before it's stopped ([Its time limit](run.md#its-time-limit)). Without it: no limit. |
 
 - **Two files:** `.agent-workspace/crew.json` is the project's, committed. `.agent-shell/agent-workspace/crew.json` is
   yours alone. A `machines` there takes the place of the whole committed list, and so do a `needs` and a `send`.

@@ -76,6 +76,7 @@ Its process, for `agent-workspace-remote-test-command-end'."
                                                        agent-workspace-remote-test-command)
                                                  args))))
     (process-put process 'err err)
+    (process-put process 'dir dir)
     process))
 
 (defun agent-workspace-remote-test-command-err (process)

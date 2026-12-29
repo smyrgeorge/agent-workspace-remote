@@ -25,16 +25,51 @@ command in that copy, shows its output as it comes, and ends with the command's 
   `-- sh -c 'make 2>&1 | tail'`.
 - **Its `PATH`** is what `ssh HOST COMMAND` has there, often shorter than in a terminal: `-- sh -lc 'make test'` reads
   the machine's profile first.
+- **What it leaves in the background** gets 5 seconds to end once the command has, and is then stopped, unless it
+  started a process group of its own, as a daemon does.
 
 ## The connection
 
 - **One for all:** every command to a machine, `rsync`'s too, shares one SSH connection. It closes once unused for 5
-  minutes. A connection that was lost is opened again by the next command.
+  minutes. One that was lost is opened again, by a running job or by the next command.
 - **Its socket** is in `$XDG_RUNTIME_DIR/aw-remote/`, or in `/tmp/aw-remote-UID/`, a folder that only you can read.
 - **Nothing is forwarded:** not your SSH agent, nor a port, nor X11, whatever your `~/.ssh/config` says.
 - **No question:** it never asks for a password, nor whether to accept a new machine's key. Connect once with
   `ssh HOST` first.
 - **A machine that doesn't answer** is given up after 10 seconds, or 20 when it answered a command a moment ago.
+
+## If the connection drops
+
+The command doesn't need the connection: it goes on, and its output is kept on the machine meanwhile.
+
+- **It's tried again for 5 minutes.** Once it's back, the output goes on from where it stopped, and you get the
+  command's exit status, even if it ended meanwhile.
+- **After 5 minutes** it ends with 125, and says that the command may still run on the machine.
+- **The machine stops the command** once it hasn't heard from your computer for 7 minutes. So a computer asleep for
+  longer than that loses the job.
+- **While the files are sent,** before the command begins, a lost connection ends it with 125 at once.
+
+It sees a lost connection after 45 to 60 seconds.
+
+## Stopping it
+
+Ctrl-C stops the command on the machine, with everything it started, and then ends with 130. So do the signals `TERM`
+and `HUP`.
+
+- **They're asked to end first** (`TERM`), and killed after 5 seconds.
+- **A second Ctrl-C** doesn't wait for the machine.
+- **If the machine can't be reached,** it says so, and the command is stopped there after those 7 minutes.
+- **Killed outright** (`kill -9`), it can't stop anything: the machine does, after the 7 minutes.
+- **A daemon** that has left its parent is found too, on Linux. On another system it may go on.
+
+## Its time limit
+
+A machine's [`timeout_minutes`](machines.md#the-list) is how long a command may take there. Past it, the command is
+stopped in the same way, and the job ends with 124 and says so. The files of `--get` still come back.
+
+- **It counts from the command's start,** not while the job waits for the folder's copy or sends the files.
+- **The machine keeps it,** so it holds without a connection too.
+- **Without `timeout_minutes`** there's no limit.
 
 ## The files it sends
 
@@ -87,8 +122,8 @@ worktree has its own, so that agents can use one machine at once:
 - **What a build made there stays,** so the next one is quicker.
 - **One job at a time:** a second job of the same folder waits for the first to end, and says so. It then sends the
   files as they are by then. Jobs of other folders run meanwhile.
-- **A job that died** doesn't keep the others waiting. If its command still runs on the machine, they wait for that. If
-  its computer is asleep or cut off, they wait 2 to 3 minutes.
+- **A job that died** doesn't keep the others waiting. If its command still runs on the machine, or its computer is
+  asleep or cut off, they wait until that's over, 7 minutes at most.
 - **Once the folder is gone,** a worktree removed for example, the next job on that machine removes its copy. Only
   copies made from this computer, and only folders that have the library's own marker file.
 
@@ -98,11 +133,10 @@ worktree has its own, so that agents can use one machine at once:
 
 | Status | Meaning |
 |---|---|
-| 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, one you refused, the files not sent, those of `--get` not brought back from a command that passed, or the connection lost. It says which. |
+| 124 | The command took longer than the machine's `timeout_minutes`, and was stopped. |
+| 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, one you refused, the files not sent, those of `--get` not brought back from a command that passed, or the connection lost for more than 5 minutes. It says which. |
+| 130 | You interrupted it, and the command was stopped. |
 | Any other | The command's own. |
 
-A command that ends with 125 itself is passed on too: without a message from `agent-workspace-remote`, it's the
+A command that ends with one of these itself is passed on too: without a message from `agent-workspace-remote`, it's the
 command's. The command never runs on your computer instead.
-
-If the connection is lost while the command runs, it may still run on the machine. The folder's next job there waits
-until it ends.
