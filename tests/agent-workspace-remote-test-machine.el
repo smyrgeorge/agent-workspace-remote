@@ -58,6 +58,24 @@ Named to Docker, which gives a machine restarted another one otherwise."
     (unwind-protect (number-to-string (process-contact server :service))
       (delete-process server))))
 
+(defun agent-workspace-remote-test-machine--container (key)
+  "A new container that lets KEY, a public one, log in: its id.
+Its port may be taken between its choice and Docker's use of it, by another
+test's: another is chosen then."
+  (let ((tries 0) id)
+    (while (not id)
+      (condition-case err
+          (setq id (agent-workspace-remote-test-machine-docker
+                    "run" "--detach" "--rm" "--publish"
+                    (format "127.0.0.1:%s:22" (agent-workspace-remote-test-machine--port))
+                    "--env" (concat "AUTHORIZED_KEY=" key)
+                    agent-workspace-remote-test-machine--image))
+        (error (when (or (> (setq tries (1+ tries)) 5)
+                         (not (string-match-p "address already in use\\|port is already allocated"
+                                              (error-message-string err))))
+                 (signal (car err) (cdr err))))))
+    id))
+
 (defun agent-workspace-remote-test-machine--wait (machine)
   "Wait until MACHINE answers over SSH."
   (let ((tries 0))
@@ -97,13 +115,10 @@ HOST: its name for ssh, \"buildbox\" without."
     (agent-workspace-remote-test-machine-call "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-f" key)
     (setq machine
           (plist-put machine :id
-                     (agent-workspace-remote-test-machine-docker
-                      "run" "--detach" "--rm" "--publish"
-                      (format "127.0.0.1:%s:22" (agent-workspace-remote-test-machine--port)) "--env"
-                      (concat "AUTHORIZED_KEY=" (with-temp-buffer
-                                                  (insert-file-contents (concat key ".pub"))
-                                                  (string-trim (buffer-string))))
-                      agent-workspace-remote-test-machine--image)))
+                     (agent-workspace-remote-test-machine--container
+                      (with-temp-buffer
+                        (insert-file-contents (concat key ".pub"))
+                        (string-trim (buffer-string))))))
     (with-temp-file config
       (insert "Host " host "\n"
               "  HostName 127.0.0.1\n"
