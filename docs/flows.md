@@ -19,7 +19,7 @@ jobs:
 ## Setting it up
 
 1. Load Agent workspace remote, `(require 'agent-workspace-remote)`, and have your Emacs's server run:
-   `M-x server-start`.
+   `M-x server-start`. An `agent-workspace-runs-on-function` set before it's loaded is kept.
 2. List a machine with the label in the project's `crew.json`: [A project's machines](machines.md). Add `"bash"` to its
    `needs`: a flow's commands are run by bash, there too.
 3. Trust it: `M-x agent-workspace-remote-trust`. Without, you're asked as the first step comes to it.

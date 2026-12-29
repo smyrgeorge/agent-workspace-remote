@@ -40,7 +40,7 @@
 ;;
 ;; Loading this file adds that pane, a bar on the stage: nothing is read, nor
 ;; connected to, before you open it.  It sets `agent-workspace-runs-on-function'
-;; too, for the flows.  The rest is loaded as it's first used:
+;; too, for the flows, unless it's set.  The rest is loaded as it's first used:
 ;;
 ;;   agent-workspace-remote-machines.el  the machines a project lists
 ;;   agent-workspace-remote-trust.el     those you trust, and asking you
@@ -64,9 +64,11 @@
 (autoload 'agent-workspace-remote-trust "agent-workspace-remote-trust" nil t)
 (autoload 'agent-workspace-remote--flow-command "agent-workspace-remote-flows")
 
-;; Agent workspace's, loaded with its coordinator.
+;; Agent workspace's, loaded with its coordinator, maybe after this.  One set
+;; already, yours or another package's, stays.
 (defvar agent-workspace-runs-on-function)
-(setq agent-workspace-runs-on-function #'agent-workspace-remote--flow-command)
+(unless (bound-and-true-p agent-workspace-runs-on-function)
+  (setq agent-workspace-runs-on-function #'agent-workspace-remote--flow-command))
 
 (defconst agent-workspace-remote--program
   (expand-file-name "bin/agent-workspace-remote" (file-name-directory (or load-file-name buffer-file-name)))

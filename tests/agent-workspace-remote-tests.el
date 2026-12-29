@@ -23,6 +23,14 @@
   (should (equal (bound-and-true-p agent-workspace-runs-on-function) 'agent-workspace-remote--flow-command))
   (should (fboundp 'agent-workspace-remote--flow-command)))
 
+(ert-deftest agent-workspace-remote/a-function-set-before-stays ()
+  "Loaded, it leaves what runs a flow's commands already, and sets it if nil."
+  (cl-letf (((symbol-function 'agent-workspace-pane-add) #'ignore))
+    (dolist (case '((nil . agent-workspace-remote--flow-command) (ignore . ignore)))
+      (let ((agent-workspace-runs-on-function (car case)))
+        (load (expand-file-name "agent-workspace-remote.el" agent-workspace-remote-test-root) nil t t)
+        (should (eq agent-workspace-runs-on-function (cdr case)))))))
+
 (ert-deftest agent-workspace-remote/unloaded ()
   "Unloaded, a flow's commands aren't run by it; another package's still are."
   (cl-letf (((symbol-function 'agent-workspace-pane-remove) #'ignore))
