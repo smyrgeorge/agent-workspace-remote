@@ -16,6 +16,8 @@ package's folder.
 | `--folder DIR` | The folder to send. Default: the current one. |
 | `--send PATH` | An ignored file or folder to send too, by its path in the folder. Repeatable. |
 | `--get PATH` | A file or folder of the copy to bring back once the command ended ([The files it brings back](#the-files-it-brings-back)). Repeatable. |
+| `--env NAME` | A variable of the environment here that the command gets too, if it's set. Repeatable. |
+| `--bash` | The command is one argument, a line that bash runs there: `--bash -- 'make 2>&1 \| tail'`. |
 | `--project DIR` | The project whose machines count. Default: the one the folder sent belongs to. |
 
 - **Your Emacs runs,** with its server (`M-x server-start`) and Agent workspace remote loaded: it reads the project's
@@ -23,7 +25,9 @@ package's folder.
 - **What it needs:** `git`, `rsync` and `ssh` here, `sh`, `rsync` and `ps` on the machine. You connect to it with a key.
   [`check`](machines.md#checking-a-machine) says what a machine lacks.
 - **The command** is run as it is, by no shell, and reads no input. For a pipe or a variable:
-  `-- sh -c 'make 2>&1 | tail'`.
+  `-- sh -c 'make 2>&1 | tail'`, or `--bash`, which ends with 125 when the machine has no bash.
+- **Its environment** is the machine's own. `--env` adds a variable of yours, its value as it is. Not
+  for a secret: whoever is on the machine can see it in the list of its processes.
 - **Its `PATH`** is what `ssh HOST COMMAND` has there, often shorter than in a terminal: `-- sh -lc 'make test'` reads
   the machine's profile first.
 - **What it leaves in the background** gets 5 seconds to end once the command has, and is then stopped, unless it
@@ -139,7 +143,7 @@ worktree has its own, so that agents can use one machine at once:
 | Status | Meaning |
 |---|---|
 | 124 | The command took longer than the machine's `timeout_minutes`, and was stopped. |
-| 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, none left to wait for, one you refused, the files not sent, those of `--get` not brought back from a command that passed, or the connection lost for more than 5 minutes. It says which. |
+| 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, none left to wait for, one you refused, no bash there for `--bash`, the files not sent, those of `--get` not brought back from a command that passed, or the connection lost for more than 5 minutes. It says which. |
 | 130 | You interrupted it, and the command was stopped. Or you cancelled its job in [the machines' pane](machines-pane.md#its-jobs). |
 | Any other | The command's own. |
 

@@ -214,7 +214,7 @@ the package with Agent workspace under it. No test connects to a real machine, n
 
 ### The tests' machine
 
-What runs on a remote machine is tested on a Docker container: a small Linux with an SSH server and `rsync`
+What runs on a remote machine is tested on a Docker container: a small Linux with an SSH server, `rsync` and bash
 (`tests/machine/Dockerfile`), reached over SSH alone, as a real one would be. A test asks for it with
 `(agent-workspace-remote-test-machine)`, from `tests/agent-workspace-remote-test-machine.el`; one that stops its machine
 starts its own.

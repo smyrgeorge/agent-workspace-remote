@@ -264,6 +264,44 @@ the files git lists, which takes the tracked ones for deleted."
                               :status)
                    127))))
 
+(ert-deftest agent-workspace-remote-run/variables ()
+  "A variable that --env names is the command's too, its value as it is.
+One that isn't set isn't there, nor one not named."
+  (let ((dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
+        (value "a b'c\"d $(touch /tmp/ran) `id` \\ $HOME;=\n*")
+        ;; host: a name that the command's own variables have too.
+        (process-environment (append '("AWR_EMPTY=" "AWR_OTHER=x" "host=mine" "LC_ALL=C.UTF-8") process-environment)))
+    (setenv "AWR_VALUE" value)
+    (setenv "AWR_UNSET" nil)
+    (should (equal (agent-workspace-remote-test-run--there
+                    dir '("--env" "AWR_VALUE" "--env=AWR_EMPTY" "--env" "AWR_UNSET" "--env" "host" "--env" "LC_ALL")
+                    "sh" "-c" "printf '%s|' \"$host\" \"$LC_ALL\" \"$AWR_VALUE\" \"${AWR_EMPTY-none}\" \"${AWR_UNSET-none}\" \"${AWR_OTHER-none}\"")
+                   (concat "mine|C.UTF-8|" value "||none|none|")))
+    ;; Without one: a command with a "=" is still the command.
+    (should (equal (plist-get (agent-workspace-remote-test-run--call
+                               (agent-workspace-remote-test-machine) dir
+                               "--on" "heavy" "--env" "AWR_EMPTY" "--" "no=command")
+                              :status)
+                   127))))
+
+(ert-deftest agent-workspace-remote-run/a-line-for-bash ()
+  "--bash has bash run its one argument there, with its status."
+  (let* ((dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
+         (run (agent-workspace-remote-test-run--call
+               (agent-workspace-remote-test-machine) dir "--on" "heavy" "--bash" "--"
+               "x=(1 2); echo \"${#x[@]} $(cat a)\" | tr a b; exit 3")))
+    (should (equal run '(:status 3 :out "2 b\n" :err "")))))
+
+(ert-deftest agent-workspace-remote-run/no-bash-there ()
+  "Without bash on the machine, --bash ends with 125 and says so."
+  (agent-workspace-remote-test-with-machine machine
+    (agent-workspace-remote-test-machine-exec machine "rm" "/bin/bash")
+    (let ((run (agent-workspace-remote-test-run--call
+                machine (agent-workspace-remote-test-run--repository "project" "a" "a")
+                "--on" "heavy" "--bash" "--" "echo ran")))
+      (should (equal (list (plist-get run :status) (plist-get run :out)) '(125 "")))
+      (should (string-match-p "no bash there" (plist-get run :err))))))
+
 ;; ====== ITS OWN FAILURES ======
 
 (defun agent-workspace-remote-test-run--fails (machine dir why)
@@ -341,6 +379,9 @@ Each time, until it can be: the copy still has it."
                      ("which command" "--on" "heavy")
                      ("which command" "--on" "heavy" "--")
                      ("give it a value" "--on")
+                     ("a variable's name" "--on" "heavy" "--env" "A=b" "--" "true")
+                     ("a variable's name" "--on" "heavy" "--env" "1A" "--" "true")
+                     ("one argument, the line" "--on" "heavy" "--bash" "--" "echo" "a")
                      ("unknown argument \"--no\"" "--no" "heavy")
                      ("unknown argument \"--host\"" "--host" "buildbox" "--" "true")
                      ("a label is of letters" "--on" "-oProxyCommand=x" "--" "true")

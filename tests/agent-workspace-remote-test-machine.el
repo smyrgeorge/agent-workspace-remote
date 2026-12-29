@@ -3,8 +3,8 @@
 ;;; Commentary:
 
 ;; A Docker container that stands in for a remote machine, a small Linux with
-;; an SSH server and rsync (tests/machine/Dockerfile), reached over SSH alone,
-;; as a real one.  Its port is open on 127.0.0.1 only.
+;; an SSH server, rsync and bash (tests/machine/Dockerfile), reached over SSH
+;; alone, as a real one.  Its port is open on 127.0.0.1 only.
 ;;
 ;; Each machine has a key and an SSH configuration of its own, in the run's
 ;; temp folder: an `ssh' first in PATH uses that configuration, so the user's

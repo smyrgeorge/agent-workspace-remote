@@ -3,8 +3,8 @@
 # a folder of yours. See https://github.com/smyrgeorge/agent-workspace-remote.
 #
 #   agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]...
-#                              [--get PATH]... [--project DIR]
-#                              -- COMMAND [ARG...]
+#                              [--get PATH]... [--env NAME]... [--project DIR]
+#                              -- COMMAND [ARG...] | --bash -- LINE
 #                                DIR (default: this folder) sent to the first
 #                                machine with LABEL, COMMAND run in the copy,
 #                                its output shown here as it comes; it ends
@@ -40,8 +40,12 @@
 #                                Interrupted (Ctrl-C, TERM, HUP), it stops
 #                                COMMAND there, and all that it started. So
 #                                does the machine's "timeout_minutes".
+#                                --env NAME: that variable of this command's
+#                                environment, if it's set, in COMMAND's too.
 #                                COMMAND is run as it is, by no shell: for a
-#                                pipe or a variable, sh -c '...'
+#                                pipe or a variable, sh -c '...'; or --bash,
+#                                and one LINE, that bash runs there. No bash
+#                                there is 125, not LINE's failure.
 #   agent-workspace-remote machines [--on LABEL] [--project DIR]
 #                                The project's machines (those with LABEL) as
 #                                JSON: {"project", "machines": [{"name",
@@ -98,6 +102,9 @@
 # machine removes its copy.
 
 set -u
+
+# As it came, before any variable of ours: --env's.
+environment=$(export -p)
 
 nl=$'\n'
 
@@ -1774,20 +1781,30 @@ jobs_on() {  # jobs_on NAME: the jobs there, said. Status 2: they can't be liste
   printf '%s' "$lines"
 }
 
+value_of() {  # value_of NAME: the variable's value in $environment, and a "."; status 1 without one
+  eval "$environment"
+  [ -n "${!1+set}" ] && printf '%s.' "${!1}"
+}
+
 run() {
-  local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--project DIR] -- COMMAND [ARG...]'
+  local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--env NAME]... [--project DIR] [--bash] -- COMMAND [ARG...]'
+  local env=() line="" value
   local agent label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at end="" tried=() i got=0
   while [ $# -gt 0 ]; do
     # --NAME=VALUE is --NAME VALUE.
-    case $1 in --on=*|--folder=*|--send=*|--get=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in --on=*|--folder=*|--send=*|--get=*|--env=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
-      --on|--folder|--send|--get|--project)
+      --on|--folder|--send|--get|--env|--project)
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
         case $1 in
           --on) label_is "$2" ;; --folder) folder=$2 ;; --send) send+=("$2") ;; --get) get+=("$2") ;;
+          --env)
+            case $2 in [!A-Za-z_]*|*[!A-Za-z0-9_]*) fail "--env $2: a variable's name, of letters, digits and \"_\"" ;; esac
+            env+=("$2") ;;
           --project) project_is "$2" ;;
         esac
         shift 2 ;;
+      --bash) line=1; shift ;;
       -h|--help) usage; exit 0 ;;
       --) shift; break ;;
       -*) fail "run: unknown argument \"$1\"; $usage" ;;
@@ -1796,6 +1813,7 @@ run() {
   done
   [ -n "$label" ] || fail "run: on which machine? --on LABEL; $usage"
   [ $# -gt 0 ] && [ -n "$1" ] || fail "run: which command? $usage"
+  [ -z "$line" ] || [ $# -eq 1 ] || fail "run --bash: one argument, the line that bash runs; $usage"
   name=$folder
   folder=$(real "$folder") || fail "--folder $name: no such folder"
   command -v git >/dev/null || fail "no git here: it lists the files to send"
@@ -1830,6 +1848,24 @@ run() {
   run=${tmp##*.}
   job="$(printf '%s' "$*" | tr '\n\t' '  ' | plain_text | cut -c1-200) (from $(date '+%Y-%m-%d %H:%M'))"
   agent=$(printf '%s' "${AGENT_WORKSPACE_AGENT:-}" | tr '\n\t' '  ' | plain_text)
+
+  if [ -n "$line" ]; then
+    # shellcheck disable=SC2016 # expanded there
+    set -- sh -c 'command -v bash >/dev/null 2>&1 || {
+      echo "agent-workspace-remote: no bash there, which runs the command: install it first" >&2
+      exit 125
+    }
+    exec bash -c "$1"' sh "$1"
+  fi
+  if [ "${#env[@]}" -gt 0 ]; then
+    # sh between them: env would take a COMMAND with a "=" for a variable.
+    # shellcheck disable=SC2016 # expanded there
+    set -- sh -c 'exec "$@"' sh "$@"
+    for name in "${env[@]}"; do
+      ! value=$(value_of "$name") || set -- "$name=${value%.}" "$@"
+    done
+    set -- env "$@"
+  fi
 
   while :; do
     ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
