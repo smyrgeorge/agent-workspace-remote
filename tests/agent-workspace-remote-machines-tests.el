@@ -97,6 +97,21 @@ A change by hand to either is read at once."
     (should-not (car read))
     (should (string-match-p "crew\\.json" (cadr read)))))
 
+(ert-deftest agent-workspace-remote-machines/what-the-jobs-need ()
+  "`needs', yours in place of the project's; a wrong one is an error."
+  (let ((project (agent-workspace-remote-test-project '(:b (:host "b")))))
+    (cl-flet ((needs (json &optional mine)
+                (agent-workspace-remote-test-list
+                 project (format "{\"version\": 2, \"agents\": [], \"settings\": {\"remote\": {\"needs\": %s}}}" json) mine)
+                (agent-workspace-remote--needs project)))
+      (should-not (agent-workspace-remote--needs project))
+      (should-not (needs "[]"))
+      (should (equal (needs "[\"emacs\", \"g++\", \"python3.12\"]") '("emacs" "g++" "python3.12")))
+      (should (equal (needs "[\"make\"]" t) '("make")))
+      (dolist (wrong '("\"make\"" "null" "{}" "{\"make\": true}" "[1]" "[\"\"]" "[\"a b\"]" "[\"-v\"]" "[\"a;b\"]"
+                       "[\"/bin/sh\"]" "[\"a\\nb\"]"))
+        (should (string-match-p "needs aren't a list" (cadr (should-error (needs wrong t) :type 'user-error))))))))
+
 (ert-deftest agent-workspace-remote-machines/in-words ()
   "An entry in words, all of it."
   (should (equal (agent-workspace-remote--machine-text

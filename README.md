@@ -21,12 +21,14 @@ you're asked before a machine is first used ([A project's machines](docs/machine
 bin/agent-workspace-remote run --on heavy -- make test
 ```
 
+`bin/agent-workspace-remote check` says what a machine lacks before a job fails there
+([Checking a machine](docs/machines.md#checking-a-machine)).
+
 **Planned,** in this order:
 
-1. A check of what a machine lacks.
-2. Jobs that survive a dropped connection, and stop on the machine when you cancel them.
-3. A crew's flows running their steps on a machine.
-4. Agents working on a machine.
+1. Jobs that survive a dropped connection, and stop on the machine when you cancel them.
+2. A crew's flows running their steps on a machine.
+3. Agents working on a machine.
 
 ## Requirements
 

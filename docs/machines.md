@@ -19,7 +19,8 @@ It's in the project's `crew.json`, in Agent workspace's settings for other packa
       "machines": {
         "buildbox": {"host": "buildbox", "labels": ["linux", "heavy"], "max_jobs": 1, "timeout_minutes": 30},
         "farm": {"host": "farm", "labels": ["heavy"]}
-      }
+      },
+      "needs": ["emacs", "make", "git"]
     }
   }
 }
@@ -27,6 +28,9 @@ It's in the project's `crew.json`, in Agent workspace's settings for other packa
 
 In a project that has the file already, add only `"settings"`: `"agents"` is its crew, and the file isn't read without
 it.
+
+`needs` is optional: the commands that the project's jobs call on a machine, for [`check`](#checking-a-machine) to look
+for. A machine's own keys:
 
 | Key | What it is |
 |---|---|
@@ -36,7 +40,7 @@ it.
 | `timeout_minutes` | How long a job may take there. Checked, but not used yet. |
 
 - **Two files:** `.agent-workspace/crew.json` is the project's, committed. `.agent-shell/agent-workspace/crew.json` is
-  yours alone. A `machines` there takes the place of the whole committed list.
+  yours alone. A `machines` there takes the place of the whole committed list, and a `needs` that of the committed one.
 - **A change counts at once,** in either file.
 - **Names and labels** are of letters, digits, `.`, `_` and `-`.
 - **A wrong entry** (no `host`, an unknown key, `labels` that isn't a list) isn't used. `run` and `machines` say what's
@@ -70,6 +74,37 @@ asks again when anything in the machine's entry changes. Until you say yes, noth
 
 What you trust is kept in `agent-workspace-remote/trusted.eld`, in your Emacs directory. Delete a machine's line there,
 or the whole file, to be asked again.
+
+## Checking a machine
+
+```sh
+agent-workspace-remote check            # each of the project's machines
+agent-workspace-remote check buildbox   # that one
+```
+
+It connects to each machine and says what a job would find there:
+
+```
+buildbox: something is missing
+  system      Linux 6.8.0 x86_64
+  processors  16
+  memory      62.7 GB
+  missing     rsync, make
+farm: can't be reached over SSH
+  ssh: connect to host farm port 22: Connection timed out
+```
+
+- **What a machine needs:** `sh`, `rsync`, and the commands in `needs`. They're looked for in the `PATH` that a job has
+  there, often shorter than in a terminal ([its `PATH`](run.md)).
+- **It only reports:** it changes nothing on the machine. Installing what's missing is yours to do.
+- **Only machines you trust** are connected to. It names the others, and doesn't ask you about them.
+- **`--project DIR`** checks another project's machines.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | Every machine was checked, and nothing is missing. |
+| 1 | Something is missing on a machine. |
+| 125 | Nothing is missing on those checked, but one wasn't: not reached, or not trusted. Or the check itself failed: a wrong use, no Emacs, no such machine, a wrong `needs`. |
 
 ## Listing them
 

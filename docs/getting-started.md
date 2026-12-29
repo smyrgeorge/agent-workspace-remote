@@ -53,5 +53,7 @@ server has to run: `M-x server-start`, or `(server-start)` in your configuration
 
 1. List a machine in the project's `crew.json`: [A project's machines](machines.md).
 2. In the project, run `M-x agent-workspace-remote-trust`, which shows you the machine and asks.
-3. Run `bin/agent-workspace-remote`, in the package's folder:
+3. See what the machine lacks: `bin/agent-workspace-remote check`, in the package's folder
+   ([Checking a machine](machines.md#checking-a-machine)).
+4. Run a command there with `bin/agent-workspace-remote run`:
    [Running a command on another machine](run.md).

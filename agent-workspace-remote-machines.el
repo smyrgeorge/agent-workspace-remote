@@ -30,13 +30,15 @@
 ;;       "machines": {
 ;;         "buildbox": {"host": "buildbox", "labels": ["linux", "heavy"],
 ;;                      "max_jobs": 1, "timeout_minutes": 30}
-;;       }
+;;       },
+;;       "needs": ["emacs", "make", "git"]
 ;;     }
 ;;   }
 ;;
 ;; An entry that's wrong is said, and isn't a machine.  Names, hosts and
 ;; labels are of a few characters only: they're shown to you in a question,
-;; and read by a shell script.
+;; and read by a shell script.  So are the commands of `needs', those the
+;; project's jobs call on a machine.
 
 ;;; Code:
 
@@ -113,20 +115,40 @@ each problem a string, naming the entry that's wrong and left out."
                   machines)))
       (cons (nreverse machines) (nreverse problems)))))
 
-(defun agent-workspace-remote--machines (project)
-  "The machines of PROJECT, its main checkout, as its crew.json lists them.
-As `agent-workspace-remote--machines-read' gives them.  Its own crew.json's
-list, in .agent-shell/, takes the place of the committed one's.  Both are
-read each time, not as its crew last read them: a machine changed by hand,
-or by a pull, is one to ask about at once."
+(defun agent-workspace-remote--setting (project key)
+  "PROJECT's KEY of `remote' in crew.json, as JSON has it: `:machines'.
+\((VALUE) . PROBLEMS), or (nil . PROBLEMS) when it says nothing of KEY.
+Its own crew.json's, in .agent-shell/, takes the place of the committed
+one's.  Both are read each time, not as its crew last read them: a machine
+changed by hand, or by a pull, is one to ask about at once."
   (let* ((read (agent-workspace-crew-read project t))
-         (remote (seq-find (lambda (settings) (plist-member settings :machines))
+         (remote (seq-find (lambda (settings) (plist-member settings key))
                            (mapcar (lambda (file) (plist-get (plist-get (car read) file) :remote))
                                    '(:settings :project-settings)))))
-    (if remote
-        (agent-workspace-remote--machines-read (plist-get remote :machines))
-      ;; No list: perhaps as a file isn't JSON.
-      (cons nil (cdr read)))))
+    (cons (and remote (list (plist-get remote key))) (cdr read))))
+
+(defun agent-workspace-remote--machines (project)
+  "The machines of PROJECT, its main checkout, as its crew.json lists them.
+As `agent-workspace-remote--machines-read' gives them."
+  (pcase (agent-workspace-remote--setting project :machines)
+    (`((,machines) . ,_) (agent-workspace-remote--machines-read machines))
+    ;; No list: perhaps as a file isn't JSON.
+    (`(nil . ,problems) (cons nil problems))))
+
+(defun agent-workspace-remote--command-p (value)
+  "Non-nil if VALUE can be a command's name: \"g++\"."
+  (let ((case-fold-search nil))
+    (and (stringp value) (string-match-p "\\`[A-Za-z0-9_][A-Za-z0-9._+-]*\\'" value))))
+
+(defun agent-workspace-remote--needs (project)
+  "The commands PROJECT's jobs need on a machine: (\"emacs\" \"make\").
+Its crew.json's `needs'; a user error if that's wrong, as a check without
+them would find nothing missing."
+  (when-let* ((setting (car (agent-workspace-remote--setting project :needs)))
+              (needs (or (car setting) :none)))
+    (unless (and (vectorp needs) (seq-every-p #'agent-workspace-remote--command-p needs))
+      (user-error "%s" "crew.json: the remote needs aren't a list of commands' names, [\"make\", \"git\"]"))
+    (append needs nil)))
 
 (defun agent-workspace-remote--labelled (machines label)
   "Those of MACHINES with LABEL; LABEL nil or empty: all."

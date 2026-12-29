@@ -31,10 +31,19 @@
 #                                "timeout_minutes", "trusted"}...],
 #                                "problems": [what's wrong in the list...]}.
 #                                It connects to none.
+#   agent-workspace-remote check [MACHINE] [--project DIR]
+#                                MACHINE, or each of the project's: whether
+#                                it's reached, its system, processors and
+#                                memory, and which commands it lacks, of
+#                                those a job needs: sh, rsync, and the ones
+#                                in the crew.json's "needs". Only machines
+#                                the user trusts are connected to, and
+#                                nothing is changed there.
 #
 # Exit status: COMMAND's own; 125 when it's this command that failed (a wrong
 # use, no machine for LABEL, none reached or trusted, no Emacs, the files not
 # sent, the connection lost), said on stderr. COMMAND never runs here instead.
+# check's: 0 nothing is missing, 1 something is, 125 a machine wasn't checked.
 #
 # The connection to a machine is shared by all these commands, and closes
 # once unused for 5 minutes.
@@ -639,6 +648,125 @@ run() {
   exit "$status"
 }
 
+# ====== WHAT A MACHINE LACKS ======
+
+# A line each, after a word of ours, as a login shell may print its own.
+# Without functions: `command -v' would find them.
+check_script() {  # check_script COMMAND...: the commands to look for
+  printf "{\nmark='%s'\nset --%s\n" "$run" "$(quoted "$@")"
+  cat <<'EOS'
+echo "$mark system $(uname -srm)"
+cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || cpus=$(getconf NPROCESSORS_ONLN 2>/dev/null) ||
+  cpus=$(PATH=$PATH:/sbin:/usr/sbin sysctl -n hw.ncpu 2>/dev/null) || cpus=
+echo "$mark processors $cpus"
+if [ -r /proc/meminfo ]; then
+  memory=$(while read -r name size unit; do
+    [ "$name" != MemTotal: ] || echo "$((size * 1024))"
+  done </proc/meminfo)
+else
+  # macOS's, NetBSD's and OpenBSD's, FreeBSD's.
+  memory=$(PATH=$PATH:/sbin:/usr/sbin
+    sysctl -n hw.memsize 2>/dev/null || sysctl -n hw.physmem64 2>/dev/null || sysctl -n hw.physmem 2>/dev/null)
+fi
+echo "$mark memory $memory"
+missing=
+for name; do
+  command -v "$name" >/dev/null 2>&1 || missing="$missing $name"
+done
+echo "$mark missing$missing"
+exit 0
+}
+EOS
+}
+
+found() { sed -n "s/^$run $1 *//p" "$tmp/found"; }  # found WHAT: what check_script said of it
+
+line() { printf '  %-11s %s\n' "$1" "$2"; }
+
+# check_machine NAME HOST: what's said of it. Status 1: something is missing;
+# 2: it couldn't be checked.
+check_machine() {
+  local host=$2 status missing value
+  if connect; then
+    on_host "$tmp/check" >"$tmp/found.raw" 2>"$tmp/ssh"
+    status=$?
+  else
+    status=255
+  fi
+  if [ "$status" -eq 255 ]; then
+    printf "%s: can't be reached over SSH\n" "$1"
+    plain_text <"$tmp/ssh" | sed 's/^/  /'
+    return 2
+  fi
+  plain_text <"$tmp/found.raw" >"$tmp/found"
+  if [ "$status" -eq 127 ]; then
+    missing="sh"
+  elif [ "$status" -ne 0 ] || ! grep -q "^$run missing" "$tmp/found"; then
+    printf "%s: reached, but sh doesn't run there (exit status %s)\n" "$1" "$status"
+    plain_text <"$tmp/ssh" | sed 's/^/  /'
+    return 2
+  else
+    missing=$(found missing)
+  fi
+  if [ -n "$missing" ]; then
+    printf '%s: something is missing\n' "$1"
+  else
+    printf '%s: ready\n' "$1"
+  fi
+  value=$(found system)
+  line system "${value:-not known}"
+  value=$(found processors)
+  line processors "${value:-not known}"
+  value=$(found memory)
+  case $value in
+    ""|*[!0-9]*) line memory "not known" ;;
+    *) line memory "$(awk -v bytes="$value" 'BEGIN { printf "%.1f GB", bytes / 1073741824 }')" ;;
+  esac
+  [ -z "$missing" ] || { line missing "${missing// /, }"; return 1; }
+}
+
+plain_text() { tr -d '\000-\010\013-\037\177'; }  # a machine's text, safe in a terminal
+
+check() {
+  local usage='agent-workspace-remote check [MACHINE] [--project DIR]'
+  local project="" name="" host trusted needs lacking="" unchecked=""
+  while [ $# -gt 0 ]; do
+    case $1 in --project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in
+      --project)
+        [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
+        project_is "$2"
+        shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      -*) fail "check: unknown argument \"$1\"; $usage" ;;
+      *)
+        [ -n "$1" ] && [ -z "$name" ] || fail "check: one machine, or none for all of them; $usage"
+        name=$1
+        shift ;;
+    esac
+  done
+  [ -n "$project" ] || project_is .
+  new_tmp
+  share_connection
+  ask check "$project" "$name"
+  run=${tmp##*.}
+  { read -r _; read -r needs; } <"$asked/reply"
+  # shellcheck disable=SC2086 # a command each
+  check_script sh rsync $needs >"$tmp/check"
+  while read -r name host trusted; do
+    if [ "$trusted" != trusted ]; then
+      printf "%s: not checked, as you don't trust it yet: M-x agent-workspace-remote-trust\n" "$name"
+      unchecked="$unchecked, $name"
+      continue
+    fi
+    check_machine "$name" "$host"
+    case $? in 1) lacking=1 ;; 2) unchecked="$unchecked, $name" ;; esac
+  done < <(tail -n +3 "$asked/reply")
+  [ -z "$unchecked" ] || printf 'agent-workspace-remote: not checked: %s\n' "${unchecked#, }" >&2
+  [ -z "$lacking" ] || exit 1
+  [ -z "$unchecked" ] || exit 125
+}
+
 # Names compared and sorted as bytes.
 locale=${LC_ALL:-}
 export LC_ALL=C
@@ -648,5 +776,6 @@ case $1 in
   -h|--help|help) usage ;;
   run) shift; run "$@" ;;
   machines) shift; machines "$@" ;;
-  *) fail "unknown operation \"$1\"; operations: run, machines" ;;
+  check) shift; check "$@" ;;
+  *) fail "unknown operation \"$1\"; operations: run, machines, check" ;;
 esac

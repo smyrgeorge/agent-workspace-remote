@@ -35,6 +35,10 @@
 ;;   machine PROJECT-DIR LABEL [TRIED...]
 ;;        The first machine with LABEL that isn't one of TRIED, trusted:
 ;;        its name, then its host, a line each.
+;;   check PROJECT-DIR NAME
+;;        What to check: the commands the project needs, on a line; then its
+;;        machines, or NAME alone if it isn't empty, a line each: its name,
+;;        its host, and "trusted" or "not-trusted".  It asks you nothing.
 ;;
 ;; `reply' has "ok" on its first line, then that; or "failed", then why.
 ;; `said' has what to tell whoever runs the command meanwhile.  Not JSON but
@@ -90,6 +94,30 @@ Its quotes as they are, for a terminal, not curved as `user-error' does."
                              (agent-workspace-remote--labelled machines label)))
             :problems (vconcat problems)))
      'utf-8)))
+
+(defun agent-workspace-remote--request-check (dir project name)
+  "Answer DIR's request for what to check of PROJECT's machine NAME.
+NAME empty: of each."
+  (pcase-let* ((`(,machines . ,problems) (agent-workspace-remote--machines project))
+               (checked (if (equal name "")
+                            machines
+                          (seq-filter (lambda (machine) (equal (plist-get machine :name) name)) machines))))
+    (when problems
+      (apply #'agent-workspace-remote--write dir "said" problems))
+    (unless machines
+      (agent-workspace-remote--request-fail "%s lists no machine in its crew.json (settings.remote.machines)"
+                                            (directory-file-name project)))
+    (unless checked
+      (agent-workspace-remote--request-fail
+       "%s lists no machine %s; it lists %s" (directory-file-name project) name
+       (mapconcat (lambda (machine) (plist-get machine :name)) machines ", ")))
+    (apply #'agent-workspace-remote--write dir "reply" "ok"
+           (string-join (agent-workspace-remote--needs project) " ")
+           (mapcar (lambda (machine)
+                     (format "%s %s %s" (plist-get machine :name) (plist-get machine :host)
+                             (if (agent-workspace-remote--trusted-p project machine) "trusted" "not-trusted")))
+                   checked))
+    t))
 
 (defun agent-workspace-remote--no-machine (project machines label tried)
   "Why none of PROJECT's MACHINES can take a job for LABEL, TRIED not reached."
@@ -168,6 +196,7 @@ you've answered a question."
           (agent-workspace-remote--write dir "reply" "ok" (agent-workspace-remote--request-machines project label))
           t)
          ("machine" (agent-workspace-remote--request-machine dir project label tried))
+         ("check" (agent-workspace-remote--request-check dir project label))
          (_ (agent-workspace-remote--request-fail
              "unknown request %s: Emacs has another version of agent-workspace-remote loaded" op)))))))
 

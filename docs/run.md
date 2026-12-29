@@ -19,6 +19,7 @@ command in that copy, shows its output as it comes, and ends with the command's 
 - **Your Emacs runs,** with its server (`M-x server-start`) and Agent workspace remote loaded: it reads the project's
   list, and asks you [whether you trust the machine](machines.md#trusting-a-machine).
 - **What it needs:** `git`, `rsync` and `ssh` here, `sh` and `rsync` on the machine. You connect to it with a key.
+  [`check`](machines.md#checking-a-machine) says what a machine lacks.
 - **The command** is run as it is, by no shell, and reads no input. For a pipe or a variable:
   `-- sh -c 'make 2>&1 | tail'`.
 - **Its `PATH`** is what `ssh HOST COMMAND` has there, often shorter than in a terminal: `-- sh -lc 'make test'` reads
