@@ -137,6 +137,7 @@ worktrees may then run there:
        (list project
              (completing-read "Trust the machine: " (mapcar (lambda (machine) (plist-get machine :name)) new)
                               nil t nil nil (plist-get (car new) :name))))))
+  (require 'agent-workspace-parts)
   (let ((machine (or (seq-find (lambda (machine) (equal (plist-get machine :name) name))
                                (car (agent-workspace-remote--machines project)))
                      (user-error "%s lists no machine %s" (abbreviate-file-name project) name))))
