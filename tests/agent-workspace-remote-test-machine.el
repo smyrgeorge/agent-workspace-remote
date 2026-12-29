@@ -58,6 +58,20 @@ Named to Docker, which gives a machine restarted another one otherwise."
     (unwind-protect (number-to-string (process-contact server :service))
       (delete-process server))))
 
+(defun agent-workspace-remote-test-machine--build ()
+  "Build the machines' image, or find it built.
+Built the first time by several test files at once, Docker may refuse its
+name to all but one: it's there then, and found."
+  (let ((tries 0) built)
+    (while (not built)
+      (condition-case err
+          (setq built (agent-workspace-remote-test-machine-docker
+                       "build" "--quiet" "--tag" agent-workspace-remote-test-machine--image
+                       (expand-file-name "machine" agent-workspace-remote-test-dir)))
+        (error (when (or (> (setq tries (1+ tries)) 5)
+                         (not (string-match-p "already exists" (error-message-string err))))
+                 (signal (car err) (cdr err))))))))
+
 (defun agent-workspace-remote-test-machine--container (key)
   "A new container that lets KEY, a public one, log in: its id.
 Its port may be taken between its choice and Docker's use of it, by another
@@ -101,9 +115,7 @@ test's: another is chosen then."
   "A new machine, once it answers over SSH.  Skips the test without Docker.
 HOST: its name for ssh, \"buildbox\" without."
   (agent-workspace-remote-test-machine--skip-without-docker)
-  (agent-workspace-remote-test-machine-docker
-   "build" "--quiet" "--tag" agent-workspace-remote-test-machine--image
-   (expand-file-name "machine" agent-workspace-remote-test-dir))
+  (agent-workspace-remote-test-machine--build)
   (let* ((dir (file-name-as-directory
                (make-temp-file (expand-file-name "machine-" agent-workspace-remote-test-tmp) t)))
          (key (expand-file-name "key" dir))
