@@ -8,6 +8,7 @@
 
 ;;; Code:
 
+(require 'image)
 (require 'agent-workspace-remote-test-helper)
 (require 'agent-workspace-remote-test-machine)
 (require 'agent-workspace-remote-test-emacs)
@@ -141,9 +142,12 @@ JOBS: (ID STATE AGE COMMAND AGENT) each, of this computer."
 
 (ert-deftest agent-workspace-remote-pane/images ()
   "In a graphical frame the bars are images, two lines of each."
-  (skip-unless (image-type-available-p 'svg))
   (agent-workspace-remote-test-pane--with (agent-workspace-remote-test-pane--rows)
-    (let* ((text (agent-workspace-remote-test-pane--draw 110 t))
+    ;; Made without being shown: an Emacs built without SVG images, as CI's
+    ;; are, makes them too.
+    (let* ((text (cl-letf (((symbol-function 'image-type-available-p) (lambda (type) (eq type 'svg))))
+                   (dlet ((image-types '(svg)))
+                     (agent-workspace-remote-test-pane--draw 110 t))))
            (at 0) (slices nil))
       (while (setq at (next-single-property-change at 'display text))
         (pcase (get-text-property at 'display text)
