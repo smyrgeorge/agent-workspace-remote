@@ -35,16 +35,19 @@
 ;; which runs a command on a machine that the project lists in its crew.json
 ;; and that you trust, on a copy of a folder, asking this Emacs which one;
 ;; and a pane on every crew's stage, the machines' (H), with what each of
-;; them and this computer is doing.
+;; them and this computer is doing.  A flow's step with a runs-on: has its
+;; command run by that shell command.
 ;;
 ;; Loading this file adds that pane, a bar on the stage: nothing is read, nor
-;; connected to, before you open it.  The rest is loaded as it's first used:
+;; connected to, before you open it.  It sets `agent-workspace-runs-on-function'
+;; too, for the flows.  The rest is loaded as it's first used:
 ;;
 ;;   agent-workspace-remote-machines.el  the machines a project lists
 ;;   agent-workspace-remote-trust.el     those you trust, and asking you
 ;;   agent-workspace-remote-request.el   the shell command's questions
 ;;   agent-workspace-remote-readings.el  what each machine is doing
 ;;   agent-workspace-remote-pane.el      the machines' pane, and its jobs
+;;   agent-workspace-remote-flows.el     a flow's commands on a machine
 ;;
 ;; Its documentation: docs/ (github.com/smyrgeorge/agent-workspace-remote).
 
@@ -59,6 +62,11 @@
 
 (autoload 'agent-workspace-remote-request "agent-workspace-remote-request")
 (autoload 'agent-workspace-remote-trust "agent-workspace-remote-trust" nil t)
+(autoload 'agent-workspace-remote--flow-command "agent-workspace-remote-flows")
+
+;; Agent workspace's, loaded with its coordinator.
+(defvar agent-workspace-runs-on-function)
+(setq agent-workspace-runs-on-function #'agent-workspace-remote--flow-command)
 
 (defconst agent-workspace-remote--program
   (expand-file-name "bin/agent-workspace-remote" (file-name-directory (or load-file-name buffer-file-name)))

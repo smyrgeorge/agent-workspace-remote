@@ -33,10 +33,10 @@ goes on when the connection drops, and stops on the machine when you interrupt i
 In the crew's app, `H` opens [the machines' pane](docs/machines-pane.md): the processors' use, memory, disk and jobs of
 each machine, and of your own computer. You read a job's output there, and cancel it.
 
-**Planned,** in this order:
+A crew's flow runs a merge's suite, or a step's command, on a machine with `runs-on: heavy` in its file
+([A crew's flows on another machine](docs/flows.md)).
 
-1. A crew's flows running their steps on a machine.
-2. Agents working on a machine.
+**Planned:** agents working on a machine.
 
 ## Requirements
 
@@ -97,6 +97,7 @@ machines](docs/machines.md), then trust each with `M-x agent-workspace-remote-tr
 - [A project's machines](docs/machines.md)
 - [The machines' pane](docs/machines-pane.md)
 - [Running a command on another machine](docs/run.md)
+- [A crew's flows on another machine](docs/flows.md)
 
 ## Development
 

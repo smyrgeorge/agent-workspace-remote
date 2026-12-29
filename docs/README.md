@@ -14,3 +14,5 @@ over SSH, for its heavy jobs and later its agents. It's being built: [what works
 - [Running a command on another machine](run.md): `agent-workspace-remote run`, its connection and
   what happens if it drops, stopping a job, its time limit, the files it sends and brings back, the folder's copy, its
   exit status.
+- [A crew's flows on another machine](flows.md): `runs-on` in a flow's file, what runs where, a machine that fails,
+  stopping a step.

@@ -16,6 +16,11 @@
   (should (featurep 'agent-workspace-remote))
   (should (featurep 'agent-workspace)))
 
+(ert-deftest agent-workspace-remote/runs-a-flows-commands ()
+  "Loaded, it's what runs a command of a flow on a machine, defined by then."
+  (should (equal (bound-and-true-p agent-workspace-runs-on-function) 'agent-workspace-remote--flow-command))
+  (should (fboundp 'agent-workspace-remote--flow-command)))
+
 (ert-deftest agent-workspace-remote/its-group-in-agent-workspaces ()
   "Its customization group is found from Agent workspace's."
   (should (member '(agent-workspace-remote custom-group)
