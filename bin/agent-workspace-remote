@@ -1,0 +1,445 @@
+#!/usr/bin/env bash
+# Another machine from the shell, over SSH: a command run there, on a copy of
+# a folder of yours. See https://github.com/smyrgeorge/agent-workspace-remote.
+#
+#   agent-workspace-remote run --host HOST [--folder DIR] [--send PATH]...
+#                              -- COMMAND [ARG...]
+#                                DIR (default: this folder) sent to HOST,
+#                                COMMAND run in the copy, its output shown
+#                                here as it comes; it ends with COMMAND's
+#                                exit status. The files sent are those git
+#                                lists: tracked, or new and not ignored, as
+#                                they are now, uncommitted changes too.
+#                                HOST: as `ssh HOST' takes it (an alias of
+#                                your ~/.ssh/config, or USER@NAME).
+#                                --send PATH: an ignored file or folder in
+#                                DIR to send too, its links as the files they
+#                                lead to; of a git checkout, only the files
+#                                git lists there.
+#                                COMMAND is run as it is, by no shell: for a
+#                                pipe or a variable, sh -c '...'
+#
+# Exit status: COMMAND's own; 125 when it's this command that failed (a wrong
+# use, HOST not reached, the files not sent, the connection lost), said on
+# stderr. COMMAND never runs here instead.
+#
+# HOST needs sh and rsync. The copy is kept there for the next run, in
+# ~/.cache/agent-workspace-remote/: only what changed is sent again, and what
+# a build made in it stays.
+
+set -u
+
+nl=$'\n'
+
+usage() { sed -n '2,/^$/{s/^# \{0,1\}//;p;}' "$0"; }
+
+fail() {  # fail MESSAGE: said, and exit with the status that's no command's
+  printf 'agent-workspace-remote: %s\n' "$1" >&2
+  exit 125
+}
+
+unsent() {  # unsent NAME WHY: a file of --send's left out, said
+  printf 'agent-workspace-remote: not sent, %s: %s\n' "$1" "$2" >&2
+}
+
+# ====== THE FILES TO SEND ======
+
+# Names are kept a line each, sorted as bytes (as the machine's comm wants
+# them): one with a newline in it is refused, not sent wrong.
+
+# listed DIR FILE: the files git lists in DIR into FILE, those deleted since
+# left out.
+listed() {
+  if ! git -C "$1" ls-files -z --cached --others --exclude-standard >"$tmp/all" </dev/null ||
+     ! git -C "$1" ls-files -z --deleted >"$tmp/deleted" </dev/null; then
+    fail "git can't list the files of $1"
+  fi
+  [ "$(tr -dc '\n' <"$tmp/all" | wc -c)" -eq 0 ] || fail "a file's name has a newline, in $1: it can't be sent"
+  tr '\0' '\n' <"$tmp/all" | sort -u >"$tmp/all.sorted"
+  tr '\0' '\n' <"$tmp/deleted" | sort -u | comm -13 - "$tmp/all.sorted" >"$2"
+}
+
+list_file() {  # list_file: $list, a new file for a list
+  lists=$((lists + 1))
+  list=$tmp/list.$lists
+}
+
+# plain DIR PREFIX: the files git lists in DIR into $tmp/plain, each after
+# PREFIX, its submodules' too. A link stays one; one that leads nowhere goes
+# into $tmp/dangling with where it leads (macOS's rsync refuses it).
+plain() {
+  local dir=$1 prefix=$2 file list to
+  list_file
+  listed "$dir" "$list"
+  while IFS= read -r file; do
+    if [ -L "$dir/$file" ]; then
+      if [ -e "$dir/$file" ]; then
+        printf '%s\n' "$prefix$file" >&3
+      else
+        to=$(readlink "$dir/$file")
+        case $to in *"$nl"*) fail "$prefix$file is a link to a name with a newline: it can't be sent" ;; esac
+        printf '%s\n%s\n' "$prefix$file" "$to" >&4
+      fi
+    elif [ -d "$dir/$file" ]; then
+      # A submodule. Another repository in the folder ends with a slash: git
+      # lists none of its files.
+      case $file in */) continue ;; esac
+      [ ! -e "$dir/$file/.git" ] || plain "$dir/$file" "$prefix$file/"
+    elif [ -e "$dir/$file" ]; then
+      printf '%s\n' "$prefix$file" >&3
+    fi
+  done <"$list"
+}
+
+real() { (unset CDPATH; cd -P -- "$1" 2>/dev/null && pwd -P); }  # real DIR: its path, no link in it
+
+real_file() {  # real_file FILE: where the link FILE leads, no link in it
+  local at=$1 to
+  while [ -L "$at" ]; do
+    to=$(readlink "$at")
+    case $to in /*) at=$to ;; *) at=${at%/*}/$to ;; esac
+  done
+  printf '%s/%s\n' "$(real "${at%/*}")" "${at##*/}"
+}
+
+in_checkout() { [ "$(git -C "$1" rev-parse --is-inside-work-tree 2>/dev/null </dev/null)" = true ]; }
+
+ignored() { git -C "${1%/*}/" check-ignore -q -- "${1##*/}" 2>/dev/null </dev/null; }
+
+checkout_of() { git -C "$1" rev-parse --show-toplevel 2>/dev/null </dev/null; }  # checkout_of DIR: its top, if any
+
+# asked_for DIR: DIR is in $tree, and not in a clone there, whose own ignored
+# files weren't asked for.
+asked_for() { [[ $1/ == "$tree"/* ]] && [ "$(checkout_of "$1")" = "$(checkout_of "$tree")" ]; }
+
+in_git_dir() { case $1/ in */.git/*) return 0 ;; esac; return 1; }
+
+# What --send names, into $tmp/followed: walked file by file, a link as what
+# it leads to. $tree is the folder walked, all of which was asked for;
+# $parents the folders being walked, for a link that leads back to one.
+
+send_file() {  # send_file NAME
+  case $1 in *"$nl"*) fail "a file's name has a newline: it can't be sent: $1" ;; esac
+  printf '%s\n' "$1" >&3
+}
+
+send_folder() {  # send_folder DIR NAME: the files in DIR, sent as NAME's
+  local dir=$1 name=$2 entry file
+  if [ -e "$dir/.git" ]; then
+    send_checkout "$dir" "$name"
+    return
+  fi
+  case $parents in *"$nl$dir$nl"*) return ;; esac
+  local parents=$parents$dir$nl
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    file=${entry##*/}
+    if [ -L "$entry" ]; then
+      send_link "$entry" "$name/$file"
+    elif [ -d "$entry" ]; then
+      send_folder "$entry" "$name/$file"
+    elif [ -f "$entry" ]; then
+      send_file "$name/$file"
+    fi
+  done
+}
+
+send_checkout() {  # send_checkout DIR NAME: the files git lists in DIR, a checkout or a folder in one
+  local dir=$1 name=$2 file list tree=/dev/null
+  case $parents in *"$nl$dir$nl"*) return ;; esac
+  local parents=$parents$dir$nl
+  list_file
+  listed "$dir" "$list"
+  [ -s "$list" ] || unsent "$name" "git lists no file in $dir"
+  while IFS= read -r file; do
+    if [ -L "$dir/$file" ]; then
+      send_link "$dir/$file" "$name/$file"
+    elif [ -d "$dir/$file" ]; then
+      case $file in */) continue ;; esac
+      [ ! -e "$dir/$file/.git" ] || send_checkout "$dir/$file" "$name/$file"
+    elif [ -f "$dir/$file" ]; then
+      send_file "$name/$file"
+    fi
+  done <"$list"
+}
+
+send_link() {  # send_link LINK NAME: what LINK, met on the way, leads to
+  local target
+  if [ -d "$1" ]; then
+    target=$(real "$1") || { unsent "$2" "the folder it leads to can't be read"; return; }
+    if in_git_dir "$target"; then
+      unsent "$2" "it leads into a .git, $target"
+    elif asked_for "$target"; then
+      send_folder "$target" "$2"
+    elif in_checkout "$target"; then
+      send_checkout "$target" "$2"
+    else
+      local tree=$target
+      send_folder "$target" "$2"
+    fi
+  elif [ -f "$1" ]; then
+    target=$(real_file "$1")
+    if in_git_dir "$target"; then
+      unsent "$2" "it leads into a .git, $target"
+    elif ! asked_for "${target%/*}" && ignored "$target"; then
+      unsent "$2" "it leads to $target, which git ignores there"
+    else
+      send_file "$2"
+    fi
+  elif [ ! -e "$1" ]; then
+    unsent "$2" "a link that leads nowhere"
+  fi
+}
+
+send_named() {  # send_named PATH: a --send's, in $folder
+  local entry=$folder/$1 parents=$nl tree
+  in_git_dir "/$1" && fail "--send $1: a .git is never sent"
+  if [ -d "$entry" ]; then
+    tree=$(real "$entry") || fail "--send $1: it can't be read"
+    # Named, an ignored folder is what's asked for, a link to one too; a
+    # link into a checkout's own files is that checkout's.
+    if [ -L "$entry" ] && in_checkout "$tree" && ! ignored "$tree"; then
+      send_checkout "$tree" "$1"
+    else
+      send_folder "$tree" "$1"
+    fi
+  elif [ -f "$entry" ]; then
+    send_file "$1"
+  else
+    fail "--send $1: no such file or folder in $folder"
+  fi
+}
+
+# without PATH <NAMES: NAMES but PATH and what's in it, sent by --send
+# instead. Status 1: a name leads to PATH, a link that stays one.
+without() {
+  SENT=$1 awk '
+    BEGIN { path = ENVIRON["SENT"] }
+    $0 == path || index($0, path "/") == 1 { next }
+    index(path, $0 "/") == 1 { bad = 1 }
+    { print }
+    END { exit bad }'
+}
+
+files_to_send() {  # $tmp/plain, $tmp/dangling, $tmp/followed, and $tmp/new, the names of all three
+  local path
+  plain "$folder" "" 3>"$tmp/plain" 4>"$tmp/dangling"
+  : >"$tmp/followed.all"
+  for path in ${send[@]+"${send[@]}"}; do
+    send_named "$path" 3>>"$tmp/followed.all"
+    without "$path" <"$tmp/plain" >"$tmp/kept" ||
+      fail "--send $path: it's behind a link that git tracks: name that link instead"
+    mv -f "$tmp/kept" "$tmp/plain"
+  done
+  sort -u "$tmp/followed.all" >"$tmp/followed"
+  { cat "$tmp/plain" "$tmp/followed"; awk 'NR % 2' "$tmp/dangling"; } | sort -u >"$tmp/new"
+}
+
+# ====== THE MACHINE ======
+
+# Nothing of yours forwarded there, nothing asked, no wait without an end.
+# No option has a space: rsync's -e splits at them.
+SSH=(ssh -a -x -T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15
+     -o ClearAllForwardings=yes)
+
+quoted() {  # quoted ARG...: ARGs as words for sh
+  local arg q="'\\''"
+  for arg in "$@"; do
+    printf " '%s'" "${arg//\'/$q}"
+  done
+}
+
+# on_host SCRIPT-FILE: run there by sh, whatever the login shell is.
+on_host() { "${SSH[@]}" -- "$host" 'exec sh -s' <"$1"; }
+
+# The scripts below are POSIX sh. Each is a function called on its last line,
+# in braces: sh has read all of it before it does anything. $copy is a name
+# we made, from the home folder; a list ends with a line no name can be, `/'.
+
+# The copy's folder made, or known by its marker as made here before; what
+# the last run sent and this one doesn't, deleted; the links that lead
+# nowhere made.
+prepare_script() {
+  cat <<EOS
+copy='$copy'
+say() { printf 'agent-workspace-remote: %s\n' "$host: \$1" >&2; exit 1; }
+EOS
+  cat <<'EOS'
+# No folder in the path of $1 is a link: what's there is in the copy.
+inside() {
+  rest=$1 at=
+  while :; do
+    case $rest in */*) ;; *) return 0 ;; esac
+    at=$at${rest%%/*}
+    [ ! -L "$at" ] || return 1
+    at=$at/ rest=${rest#*/}
+  done
+}
+gone() {
+  inside "$1" || return 0
+  if [ -L "$1" ] || [ ! -d "$1" ]; then rm -f "./$1"; fi
+  at=$1
+  while :; do
+    case $at in */*) at=${at%/*} ;; *) return 0 ;; esac
+    rmdir "./$at" 2>/dev/null || return 0
+  done
+}
+link() {
+  inside "$1" || return 0
+  case $1 in */*) mkdir -p "./${1%/*}" ;; esac
+  rm -rf "./$1"
+  ln -s "$2" "./$1"
+}
+main() {
+  LC_ALL=C; export LC_ALL
+  unset CDPATH
+  cd || say "no home folder there"
+  command -v rsync >/dev/null || say "no rsync there: install it first"
+  if [ -L "$copy" ] || { [ -e "$copy" ] && [ ! -f "$copy/made-by-agent-workspace-remote" ]; }; then
+    say "~/$copy is there and not ours: move it away"
+  fi
+  if [ ! -d "$copy" ]; then
+    # Its marker in it from the start, whenever this is cut.
+    mkdir -p "$copy.$$/files" && : >"$copy.$$/made-by-agent-workspace-remote" &&
+      chmod 700 "$copy.$$" && mv "$copy.$$" "$copy" || say "~/$copy can't be made"
+  fi
+  cd "$copy" && mkdir -p files && cat >new && : >>sent || say "~/$copy can't be written"
+  comm -23 sent new >old || say "comm failed there"
+  cd files || say "~/$copy/files can't be read"
+  while IFS= read -r file; do gone "$file"; done <../old
+  mv -f ../new ../sent && rm -f ../old || say "~/$copy can't be written"
+}
+links() {
+  while IFS= read -r file && IFS= read -r target; do
+    link "$file" "$target" || say "the link $file can't be made"
+  done
+}
+{
+main <<'/'
+EOS
+  cat "$tmp/new"
+  printf '/\nlinks <<'\''/'\''\n'
+  cat "$tmp/dangling"
+  printf '/\nexit 0\n}\n'
+}
+
+# COMMAND run in the copy, its status kept in a file too: ssh ends with 255
+# both for a lost connection and for a command that did.
+job_script() {
+  cat <<EOS
+copy='$copy' host='$host' run='$run'
+EOS
+  cat <<'EOS'
+main() {
+  unset CDPATH
+  cd && cd "$copy/files" || {
+    printf 'agent-workspace-remote: %s: the copy, ~/%s, is gone\n' "$host" "$copy" >&2
+    exit 125
+  }
+  (exec "$@") </dev/null
+  status=$?
+  printf '%s %s\n' "$run" "$status" >"$HOME/$copy/status"
+  exit "$status"
+}
+{
+EOS
+  printf 'main%s\n}\n' "$(quoted "$@")"
+}
+
+send_files() {  # send_files OPTION NAMES: $folder's NAMES there, links as OPTION says
+  [ -s "$2" ] || return 0
+  # --force: a file takes the place of a folder a build has filled. ./ before
+  # each name: macOS's rsync takes one that starts with # or ; for a comment,
+  # --from0 or not, and leaves it out without a word.
+  sed 's|^|./|' "$2" | tr '\n' '\0' |
+    rsync "$1" -ptz --force --from0 --files-from=- -e "${SSH[*]}" "$folder/" "$host:$copy/files/" ||
+    fail "$host: the files couldn't be sent (rsync's exit status: ${PIPESTATUS[2]}); the command didn't run"
+}
+
+run() {
+  local usage='agent-workspace-remote run --host HOST [--folder DIR] [--send PATH]... -- COMMAND [ARG...]'
+  local host="" folder=. send=() path status name
+  while [ $# -gt 0 ]; do
+    # --NAME=VALUE is --NAME VALUE.
+    case $1 in --host=*|--folder=*|--send=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in
+      --host|--folder|--send)
+        [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
+        case $1 in --host) host=$2 ;; --folder) folder=$2 ;; --send) send+=("$2") ;; esac
+        shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; break ;;
+      -*) fail "run: unknown argument \"$1\"; $usage" ;;
+      *) break ;;
+    esac
+  done
+  [ -n "$host" ] || fail "run: on which machine? $usage"
+  # ssh and rsync read more in it (an option, a path, a URL).
+  case $host in
+    -*|*[!A-Za-z0-9._@-]*) fail "--host $host: a name ssh knows, of letters, digits, \".\", \"_\", \"-\" and \"@\"" ;;
+  esac
+  [ $# -gt 0 ] && [ -n "$1" ] || fail "run: which command? $usage"
+  name=$folder
+  folder=$(real "$folder") || fail "--folder $name: no such folder"
+  command -v git >/dev/null || fail "no git here: it lists the files to send"
+  command -v rsync >/dev/null || fail "no rsync here: it sends the files"
+  # A git hook's own repository, not each folder's.
+  # shellcheck disable=SC2046 # a name each
+  unset $(git rev-parse --local-env-vars)
+  in_checkout "$folder" || fail "$folder isn't in a git checkout: git lists the files to send"
+
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-workspace-remote.XXXXXXXXXX") || fail "no temp folder"
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 130' INT TERM HUP
+
+  local i=0
+  while [ "$i" -lt "${#send[@]}" ]; do
+    path=${send[$i]}
+    while :; do
+      case $path in ./*) path=${path#./} ;; *//*) path=${path%%//*}/${path#*//} ;; */) path=${path%/} ;; *) break ;; esac
+    done
+    case /$path/ in
+      //*|/./|*/../*|*/./*) fail "--send ${send[$i]}: name a file or a folder in $folder, by its path from there" ;;
+    esac
+    send[i]=$path
+    i=$((i + 1))
+  done
+  files_to_send
+
+  # The same folder of the same computer has the same copy. Its name is safe
+  # in a shell, there too: macOS's rsync can't protect another.
+  name=$(printf '%s' "${folder##*/}" | tr -c 'A-Za-z0-9._-' _ | cut -c1-40)
+  name=${name:-root}-$(printf '%s\n%s' "$(uname -n)" "$folder" | git -C / hash-object --stdin | cut -c1-12)
+  copy=.cache/agent-workspace-remote/$name
+  run=${tmp##*.}
+
+  prepare_script >"$tmp/prepare"
+  on_host "$tmp/prepare" >&2
+  status=$?
+  [ "$status" -ne 255 ] || fail "$host can't be reached over SSH; the command didn't run"
+  [ "$status" -eq 0 ] || fail "$host can't take the files; the command didn't run"
+  send_files -l "$tmp/plain"
+  send_files -L "$tmp/followed"
+
+  job_script "$@" >"$tmp/job"
+  # Your ssh may send the locale along: yours, for COMMAND.
+  if [ -n "$locale" ]; then LC_ALL=$locale; else unset LC_ALL; fi
+  on_host "$tmp/job"
+  status=$?
+  if [ "$status" -eq 255 ]; then
+    printf 'cd && cat %s/status\n' "$copy" >"$tmp/status"
+    [ "$(on_host "$tmp/status" 2>/dev/null | tail -n 1)" = "$run 255" ] ||
+      fail "the connection to $host was lost: the command may still run there, and how it ends isn't known"
+  fi
+  exit "$status"
+}
+
+# Names compared and sorted as bytes.
+locale=${LC_ALL:-}
+export LC_ALL=C
+lists=0 tmp="" copy="" run=""
+[ $# -gt 0 ] || { usage >&2; exit 125; }
+case $1 in
+  -h|--help|help) usage ;;
+  run) shift; run "$@" ;;
+  *) fail "unknown operation \"$1\"; operations: run" ;;
+esac

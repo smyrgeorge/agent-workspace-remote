@@ -1,6 +1,6 @@
 # Getting started
 
-Agent workspace remote is being built. It can be installed and loaded, and does nothing yet
+Agent workspace remote is being built. For now it has one shell command, which runs a command on another machine
 ([what's planned](../README.md#status)).
 
 ## Requirements
@@ -29,14 +29,15 @@ With [straight.el](https://github.com/radian-software/straight.el):
 
 ```elisp
 (straight-use-package
- '(agent-workspace-remote :host github :repo "smyrgeorge/agent-workspace-remote"))
+ '(agent-workspace-remote :host github :repo "smyrgeorge/agent-workspace-remote"
+                          :files (:defaults "bin")))
 ```
 
 With Doom Emacs, in `packages.el`:
 
 ```elisp
 (package! agent-workspace-remote
-  :recipe (:host github :repo "smyrgeorge/agent-workspace-remote"))
+  :recipe (:host github :repo "smyrgeorge/agent-workspace-remote" :files (:defaults "bin")))
 ```
 
 ## Loading it
@@ -46,3 +47,8 @@ With Doom Emacs, in `packages.el`:
 ```
 
 This loads Agent workspace too, and changes nothing else.
+
+## The command
+
+`bin/agent-workspace-remote`, in the package's folder, needs no Emacs running:
+[Running a command on another machine](run.md).

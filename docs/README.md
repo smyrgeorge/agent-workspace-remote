@@ -6,3 +6,4 @@ over SSH, for its heavy jobs and later its agents. It's being built: [what works
 ## Contents
 
 - [Getting started](getting-started.md): what it needs, and installing it.
+- [Running a command on another machine](run.md): `agent-workspace-remote run`, the files it sends, its exit status.

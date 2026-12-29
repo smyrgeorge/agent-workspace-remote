@@ -31,8 +31,10 @@
 ;; crew and its issues stay on your computer.  Built on Agent workspace's
 ;; public interface (github.com/smyrgeorge/agent-workspace).
 ;;
-;; Being built: for now this file holds only the package's customization
-;; group, and loading it changes nothing.
+;; Being built: for now there's a shell command, bin/agent-workspace-remote,
+;; which runs a command on another machine, on a copy of a folder.  This
+;; file holds only the package's customization group, and loading it changes
+;; nothing.
 ;;
 ;; Its documentation: docs/ (github.com/smyrgeorge/agent-workspace-remote).
 

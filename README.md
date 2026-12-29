@@ -13,22 +13,26 @@ works the same without it.
 
 ## Status
 
-It's being built. **What works now:** the package installs and loads, with its customization group. It connects to
-nothing and runs nothing yet.
+It's being built. **What works now:** a shell command that runs a command on another machine, on a synced copy of a
+folder ([Running a command on another machine](docs/run.md)):
+
+```sh
+bin/agent-workspace-remote run --host buildbox -- make test
+```
 
 **Planned,** in this order:
 
-1. A command that runs a job on another machine, on a synced copy of a folder.
-2. A project's list of machines, each trusted by you before its first use, and a check of what a machine lacks.
-3. Jobs that survive a dropped connection, and stop on the machine when you cancel them.
-4. A crew's flows running their steps on a machine.
-5. Agents working on a machine.
+1. A project's list of machines, each trusted by you before its first use, and a check of what a machine lacks.
+2. Jobs that survive a dropped connection, and stop on the machine when you cancel them.
+3. A crew's flows running their steps on a machine.
+4. Agents working on a machine.
 
 ## Requirements
 
 - Emacs 29.1 or later.
 - [Agent workspace](https://github.com/smyrgeorge/agent-workspace) and [Agent UI](https://github.com/smyrgeorge/agent-ui),
   not on MELPA yet: install them from GitHub first.
+- For the command: bash, `git`, `rsync` and `ssh` here, `sh` and `rsync` on the machine.
 
 ## Install
 
@@ -53,14 +57,15 @@ With [straight.el](https://github.com/radian-software/straight.el):
 
 ```elisp
 (straight-use-package
- '(agent-workspace-remote :host github :repo "smyrgeorge/agent-workspace-remote"))
+ '(agent-workspace-remote :host github :repo "smyrgeorge/agent-workspace-remote"
+                          :files (:defaults "bin")))
 ```
 
 With Doom Emacs, in `packages.el`:
 
 ```elisp
 (package! agent-workspace-remote
-  :recipe (:host github :repo "smyrgeorge/agent-workspace-remote"))
+  :recipe (:host github :repo "smyrgeorge/agent-workspace-remote" :files (:defaults "bin")))
 ```
 
 Agent workspace and Agent UI need recipes of their own: see [Agent workspace's install](https://github.com/smyrgeorge/agent-workspace#install).
@@ -71,11 +76,12 @@ Agent workspace and Agent UI need recipes of their own: see [Agent workspace's i
 (require 'agent-workspace-remote)
 ```
 
-There's nothing to set up yet.
+There's nothing to set up in Emacs yet. The command, `bin/agent-workspace-remote`, works without it.
 
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
+- [Running a command on another machine](docs/run.md)
 
 ## Development
 
@@ -83,7 +89,7 @@ There's nothing to set up yet.
 make deps        # clone the dependencies into .deps/
 make compile     # byte-compile, warnings as errors, several files at once (JOBS=1: one by one)
 make lint        # package-lint and checkdoc
-make test        # the unit tests, in emacs -Q, a file per Emacs (JOBS=1: in one)
+make test        # the unit tests, in emacs -Q, a file per Emacs (JOBS=1: in one); some need Docker
 make AGENT_WORKSPACE=~/dev/agent-workspace AGENT_UI=~/dev/agent-ui test   # against working copies of them
 make melpazoid   # the checks MELPA's reviewers run (scripts/melpazoid.sh: Docker; Agent UI and Agent workspace installed first)
 scripts/release.sh   # a release: agent-workspace-remote.el's version tagged (vX.Y.Z) and pushed, checked first

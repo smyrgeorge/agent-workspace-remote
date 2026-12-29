@@ -15,7 +15,8 @@ about the crew rather than remote machines, or in a package of your own. I'll gl
 
 ## Getting set up
 
-You need Emacs 29.1 or later and `git`. `make melpazoid` also needs Docker and python3.
+You need Emacs 29.1 or later and `git`. The tests of what runs on a machine need Docker, `rsync` and `ssh`, and
+`make melpazoid` needs Docker and python3.
 
 ```sh
 make deps      # clone the dependencies into .deps/ (Agent workspace, Agent UI, agent-shell, acp, shell-maker, vui, ...)
@@ -210,6 +211,18 @@ ls tests/*-tests.el
 `tests/agent-workspace-remote-test-helper.el` is loaded first. It gives each run a temp folder of its own, and loads
 the package with Agent workspace under it. No test connects to a real machine, nor reads or changes your
 `~/.ssh`.
+
+### The tests' machine
+
+What runs on a remote machine is tested on a Docker container: a small Linux with an SSH server and `rsync`
+(`tests/machine/Dockerfile`), reached over SSH alone, as a real one would be. A test asks for it with
+`(agent-workspace-remote-test-machine)`, from `tests/agent-workspace-remote-test-machine.el`; one that stops its machine
+starts its own.
+
+- Its port is open on `127.0.0.1` only. Each has a key and an SSH configuration of its own, in the run's temp folder.
+- The container, the key and the configuration go as the tests end, passed or failed. The image
+  (`agent-workspace-remote-tests`) stays, for the next run: `docker rmi agent-workspace-remote-tests` removes it.
+- Without Docker, those tests are skipped, and the summary says why. `DOCKER` names another program, such as `podman`.
 
 ## Running tests
 

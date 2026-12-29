@@ -31,7 +31,8 @@ In short, before a change is done:
 - The change comes with tests. Each package file has a test file of its own, `tests/X-tests.el` for `X.el`: a new
   `agent-workspace-remote-FILE.el` comes with `tests/agent-workspace-remote-FILE-tests.el`. A test checks that none is
   missing. A fix comes with a test that fails without it.
-- No test connects to a real machine, nor reads or changes the user's `~/.ssh`.
+- No test connects to a real machine, nor reads or changes the user's `~/.ssh`. The tests' machine is a Docker container
+  (`tests/agent-workspace-remote-test-machine.el`); without Docker, its tests are skipped.
 - Tests run with `make test`, in `emacs -Q --batch`. Don't load the test files into a running Emacs: the test helper
   points `user-emacs-directory` at a temp folder and empties git's global config.
 - A change to what users do, see or set updates [docs/](docs/) with it, and the README's [Status](README.md#status).
