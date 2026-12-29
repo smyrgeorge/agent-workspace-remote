@@ -112,6 +112,20 @@ A change by hand to either is read at once."
                        "[\"/bin/sh\"]" "[\"a\\nb\"]"))
         (should (string-match-p "needs aren't a list" (cadr (should-error (needs wrong t) :type 'user-error))))))))
 
+(ert-deftest agent-workspace-remote-machines/what-to-send ()
+  "`send', yours in place of the project's; a wrong one is an error."
+  (let ((project (agent-workspace-remote-test-project '(:b (:host "b")))))
+    (cl-flet ((send (json &optional mine)
+                (agent-workspace-remote-test-list
+                 project (format "{\"version\": 2, \"agents\": [], \"settings\": {\"remote\": {\"send\": %s}}}" json) mine)
+                (agent-workspace-remote--send project)))
+      (should-not (agent-workspace-remote--send project))
+      (should-not (send "[]"))
+      (should (equal (send "[\".deps\", \"a b/c\"]") '(".deps" "a b/c")))
+      (should (equal (send "[\"x\"]" t) '("x")))
+      (dolist (wrong '("\".deps\"" "null" "{}" "[1]" "[\"\"]" "[\"a\\nb\"]" "[\"a\\nb\\n\"]"))
+        (should (string-match-p "send isn't a list" (cadr (should-error (send wrong t) :type 'user-error))))))))
+
 (ert-deftest agent-workspace-remote-machines/in-words ()
   "An entry in words, all of it."
   (should (equal (agent-workspace-remote--machine-text

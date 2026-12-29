@@ -20,7 +20,8 @@ It's in the project's `crew.json`, in Agent workspace's settings for other packa
         "buildbox": {"host": "buildbox", "labels": ["linux", "heavy"], "max_jobs": 1, "timeout_minutes": 30},
         "farm": {"host": "farm", "labels": ["heavy"]}
       },
-      "needs": ["emacs", "make", "git"]
+      "needs": ["emacs", "make", "git"],
+      "send": [".deps"]
     }
   }
 }
@@ -30,7 +31,8 @@ In a project that has the file already, add only `"settings"`: `"agents"` is its
 it.
 
 `needs` is optional: the commands that the project's jobs call on a machine, for [`check`](#checking-a-machine) to look
-for. A machine's own keys:
+for. `send` is optional too: the ignored paths that every job needs in its copy
+([The files it sends](run.md#the-files-it-sends)). A machine's own keys:
 
 | Key | What it is |
 |---|---|
@@ -40,7 +42,7 @@ for. A machine's own keys:
 | `timeout_minutes` | How long a job may take there. Checked, but not used yet. |
 
 - **Two files:** `.agent-workspace/crew.json` is the project's, committed. `.agent-shell/agent-workspace/crew.json` is
-  yours alone. A `machines` there takes the place of the whole committed list, and a `needs` that of the committed one.
+  yours alone. A `machines` there takes the place of the whole committed list, and so do a `needs` and a `send`.
 - **A change counts at once,** in either file.
 - **Names and labels** are of letters, digits, `.`, `_` and `-`.
 - **A wrong entry** (no `host`, an unknown key, `labels` that isn't a list) isn't used. `run` and `machines` say what's
@@ -62,7 +64,8 @@ agent-workspace-remote run --on heavy --project ~/projects/app --folder ~/projec
 
 A project's list can change with any pull, and a machine in it gets your files and runs commands with your account
 there. So Emacs asks you before a machine is first used for a project, showing its name, its host and its labels. It
-asks again when anything in the machine's entry changes. Until you say yes, nothing connects to it.
+asks again when anything in the machine's entry changes. Until you say yes, nothing connects to it. It doesn't ask when
+`send` changes: a machine you trust gets what the list names.
 
 - **With the project's crew open,** the question is in its Activity panel, and the job waits. `Trust it` lets it run.
   `Refuse` ends it with status 125, and the next job asks again.
@@ -94,8 +97,8 @@ farm: can't be reached over SSH
   ssh: connect to host farm port 22: Connection timed out
 ```
 
-- **What a machine needs:** `sh`, `rsync`, and the commands in `needs`. They're looked for in the `PATH` that a job has
-  there, often shorter than in a terminal ([its `PATH`](run.md)).
+- **What a machine needs:** `sh`, `rsync`, `ps`, and the commands in `needs`. They're looked for in the `PATH` that a
+  job has there, often shorter than in a terminal ([its `PATH`](run.md)).
 - **It only reports:** it changes nothing on the machine. Installing what's missing is yours to do.
 - **Only machines you trust** are connected to. It names the others, and doesn't ask you about them.
 - **`--project DIR`** checks another project's machines.
@@ -124,3 +127,22 @@ It prints JSON, and connects to no machine:
 
 `max_jobs` and `timeout_minutes` are `null` when the entry doesn't say. `problems` has what's wrong in the list, a
 string each.
+
+## The copies on them
+
+```sh
+agent-workspace-remote machines --copies
+agent-workspace-remote machines --copies --on heavy
+```
+
+It connects to each machine you trust, and lists the [copies](run.md#the-folders-copy) there, with their size and the
+folder each is of:
+
+```
+buildbox: 3 copies, 1.4 GB
+    41.0 MB  /home/me/projects/app
+     1.1 GB  /home/me/projects/old, gone: the next job there removes its copy
+   300.2 MB  /home/me/projects/app, of the computer laptop
+```
+
+It only lists them. It ends with 125 when a machine wasn't listed: not reached, or not trusted.

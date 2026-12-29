@@ -31,14 +31,16 @@
 ;;         "buildbox": {"host": "buildbox", "labels": ["linux", "heavy"],
 ;;                      "max_jobs": 1, "timeout_minutes": 30}
 ;;       },
-;;       "needs": ["emacs", "make", "git"]
+;;       "needs": ["emacs", "make", "git"],
+;;       "send": [".deps"]
 ;;     }
 ;;   }
 ;;
 ;; An entry that's wrong is said, and isn't a machine.  Names, hosts and
 ;; labels are of a few characters only: they're shown to you in a question,
 ;; and read by a shell script.  So are the commands of `needs', those the
-;; project's jobs call on a machine.
+;; project's jobs call on a machine.  `send' has the paths a job needs that
+;; git ignores.
 
 ;;; Code:
 
@@ -140,15 +142,35 @@ As `agent-workspace-remote--machines-read' gives them."
   (let ((case-fold-search nil))
     (and (stringp value) (string-match-p "\\`[A-Za-z0-9_][A-Za-z0-9._+-]*\\'" value))))
 
+(defun agent-workspace-remote--strings (project key predicate wrong)
+  "PROJECT's KEY of `remote' in crew.json, a list of strings; nil without it.
+A user error, WRONG, if it isn't a list or PREDICATE is nil for one."
+  (when-let* ((setting (car (agent-workspace-remote--setting project key)))
+              (strings (or (car setting) :none)))
+    (unless (and (vectorp strings) (seq-every-p predicate strings))
+      (user-error "%s" wrong))
+    (append strings nil)))
+
 (defun agent-workspace-remote--needs (project)
   "The commands PROJECT's jobs need on a machine: (\"emacs\" \"make\").
 Its crew.json's `needs'; a user error if that's wrong, as a check without
 them would find nothing missing."
-  (when-let* ((setting (car (agent-workspace-remote--setting project :needs)))
-              (needs (or (car setting) :none)))
-    (unless (and (vectorp needs) (seq-every-p #'agent-workspace-remote--command-p needs))
-      (user-error "%s" "crew.json: the remote needs aren't a list of commands' names, [\"make\", \"git\"]"))
-    (append needs nil)))
+  (agent-workspace-remote--strings
+   project :needs #'agent-workspace-remote--command-p
+   "crew.json: the remote needs aren't a list of commands' names, [\"make\", \"git\"]"))
+
+(defun agent-workspace-remote--path-p (value)
+  "Non-nil if VALUE can be a path to send, on a line of its own: \".deps\".
+That it's one in the folder sent is for the command to see."
+  (and (stringp value) (string-match-p "\\`[^\0\n]+\\'" value)))
+
+(defun agent-workspace-remote--send (project)
+  "The ignored paths PROJECT's jobs need in their copy: (\".deps\").
+Its crew.json's `send'; a user error if that's wrong, as a job without them
+would fail, or pass, for no reason of its own."
+  (agent-workspace-remote--strings
+   project :send #'agent-workspace-remote--path-p
+   "crew.json: the remote send isn't a list of paths, [\".deps\"]"))
 
 (defun agent-workspace-remote--labelled (machines label)
   "Those of MACHINES with LABEL; LABEL nil or empty: all."

@@ -3,7 +3,8 @@
 # a folder of yours. See https://github.com/smyrgeorge/agent-workspace-remote.
 #
 #   agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]...
-#                              [--project DIR] -- COMMAND [ARG...]
+#                              [--get PATH]... [--project DIR]
+#                              -- COMMAND [ARG...]
 #                                DIR (default: this folder) sent to the first
 #                                machine with LABEL, COMMAND run in the copy,
 #                                its output shown here as it comes; it ends
@@ -21,7 +22,14 @@
 #                                --send PATH: an ignored file or folder in
 #                                DIR to send too, its links as the files they
 #                                lead to; of a git checkout, only the files
-#                                git lists there.
+#                                git lists there. The project's own are in
+#                                its crew.json's "send".
+#                                --get PATH: a file or folder in the copy to
+#                                bring back into DIR once COMMAND ended,
+#                                whether it failed or not. Said if it isn't
+#                                there. No link leads it out of DIR.
+#                                Another job of DIR is waited for: they have
+#                                the same copy.
 #                                COMMAND is run as it is, by no shell: for a
 #                                pipe or a variable, sh -c '...'
 #   agent-workspace-remote machines [--on LABEL] [--project DIR]
@@ -31,27 +39,33 @@
 #                                "timeout_minutes", "trusted"}...],
 #                                "problems": [what's wrong in the list...]}.
 #                                It connects to none.
+#   agent-workspace-remote machines --copies [--on LABEL] [--project DIR]
+#                                The copies on each machine you trust, their
+#                                size and the folder each is of, as text.
 #   agent-workspace-remote check [MACHINE] [--project DIR]
 #                                MACHINE, or each of the project's: whether
 #                                it's reached, its system, processors and
 #                                memory, and which commands it lacks, of
-#                                those a job needs: sh, rsync, and the ones
+#                                those a job needs: sh, rsync, ps, and those
 #                                in the crew.json's "needs". Only machines
 #                                the user trusts are connected to, and
 #                                nothing is changed there.
 #
 # Exit status: COMMAND's own; 125 when it's this command that failed (a wrong
 # use, no machine for LABEL, none reached or trusted, no Emacs, the files not
-# sent, the connection lost), said on stderr. COMMAND never runs here instead.
+# sent, those of --get not brought back though COMMAND ended with 0, the
+# connection lost), said on stderr. COMMAND never runs here instead.
 # check's: 0 nothing is missing, 1 something is, 125 a machine wasn't checked.
+# machines --copies: 125 when a machine's couldn't be listed.
 #
 # The connection to a machine is shared by all these commands, and closes
 # once unused for 5 minutes.
 #
 # Your Emacs runs, with its server (M-x server-start) and this package loaded.
-# A machine needs sh and rsync. The copy is kept there for the next run, in
-# ~/.cache/agent-workspace-remote/: only what changed is sent again, and what
-# a build made in it stays.
+# A machine needs sh, rsync and ps. The copy is kept there for the next run,
+# in ~/.cache/agent-workspace-remote/: only what changed is sent again, and
+# what a build made in it stays. Once DIR is gone, the next run on that
+# machine removes its copy.
 
 set -u
 
@@ -64,8 +78,23 @@ fail() {  # fail MESSAGE: said, and exit with the status that's no command's
   exit 125
 }
 
-unsent() {  # unsent NAME WHY: a file of --send's left out, said
+unsent() {  # unsent NAME WHY: a file of --send's left out, said once
+  # The files are listed again once the user answered, or another job ended.
+  case $told_unsent in *"$nl$1$nl"*) return ;; esac
+  told_unsent=$told_unsent$1$nl
   printf 'agent-workspace-remote: not sent, %s: %s\n' "$1" "$2" >&2
+}
+
+# relative OPTION PATH: $path, PATH without what says nothing ("./a//b/" is
+# a/b). It names something in the folder, or this command ends.
+relative() {
+  path=$2
+  while :; do
+    case $path in ./*) path=${path#./} ;; *//*) path=${path%%//*}/${path#*//} ;; */) path=${path%/} ;; *) break ;; esac
+  done
+  case /$path/ in
+    //*|/./|*/../*|*/./*) fail "$1 $2: name a file or a folder in $folder, by its path from there" ;;
+  esac
 }
 
 # ====== THE FILES TO SEND ======
@@ -222,12 +251,12 @@ send_link() {  # send_link LINK NAME: what LINK, met on the way, leads to
   fi
 }
 
-send_named() {  # send_named PATH: a --send's, in $folder
+send_named() {  # send_named PATH: in $folder, named by $by: --send, or the project's crew.json
   local entry=$folder/$1 parents=$nl tree
-  in_git_dir "/$1" && fail "--send $1: a .git is never sent"
+  in_git_dir "/$1" && fail "$by $1: a .git is never sent"
   if [ -d "$entry" ]; then
-    tree=$(real "$entry") || fail "--send $1: the folder can't be read"
-    in_git_dir "$tree" && fail "--send $1: it leads to $tree, and a .git is never sent"
+    tree=$(real "$entry") || fail "$by $1: the folder can't be read"
+    in_git_dir "$tree" && fail "$by $1: it leads to $tree, and a .git is never sent"
     # Named, an ignored folder is what's asked for, a link to one too; a
     # link into a checkout's own files is that checkout's.
     if [ -L "$entry" ] && in_checkout "$tree" && ! ignored "$tree"; then
@@ -237,10 +266,10 @@ send_named() {  # send_named PATH: a --send's, in $folder
     fi
   elif [ -f "$entry" ]; then
     tree=$(real_file "$entry")
-    in_git_dir "$tree" && fail "--send $1: it leads to $tree, and a .git is never sent"
+    in_git_dir "$tree" && fail "$by $1: it leads to $tree, and a .git is never sent"
     send_file "$1"
   else
-    fail "--send $1: no such file or folder in $folder"
+    fail "$by $1: no such file or folder in $folder"
   fi
 }
 
@@ -256,16 +285,29 @@ without() {
     END { exit bad }'
 }
 
+also_send() {  # also_send PATH: PATH's files into $tmp/followed.all, out of $tmp/plain
+  send_named "$1" 3>>"$tmp/followed.all"
+  without "$1" <"$tmp/plain" >"$tmp/kept" ||
+    fail "$by $1: it's behind a link that git tracks: name that link instead"
+  mv -f "$tmp/kept" "$tmp/plain"
+}
+
 files_to_send() {  # $tmp/plain, $tmp/dangling, $tmp/followed, and $tmp/new, the names of all three
-  local path
+  local path named by=--send
   plain "$folder" "" 3>"$tmp/plain" 4>"$tmp/dangling"
   : >"$tmp/followed.all"
   for path in ${send[@]+"${send[@]}"}; do
-    send_named "$path" 3>>"$tmp/followed.all"
-    without "$path" <"$tmp/plain" >"$tmp/kept" ||
-      fail "--send $path: it's behind a link that git tracks: name that link instead"
-    mv -f "$tmp/kept" "$tmp/plain"
+    also_send "$path"
   done
+  by="crew.json's send:"
+  while IFS= read -r named; do
+    relative "$by" "$named"
+    if [ -e "$folder/$path" ] || [ -L "$folder/$path" ]; then
+      also_send "$path"
+    else
+      unsent "$path" "the project's crew.json names it, and it isn't in $folder"
+    fi
+  done <"$tmp/project-send"
   sort -u "$tmp/followed.all" >"$tmp/followed"
   { cat "$tmp/plain" "$tmp/followed"; awk 'NR % 2' "$tmp/dangling"; } | sort -u >"$tmp/new"
 }
@@ -352,12 +394,12 @@ project_is() {  # project_is DIR: --project's, else the one whose machines count
 
 new_tmp() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-workspace-remote.XXXXXXXXXX") || fail "no temp folder"
-  trap 'rm -rf "$tmp"' EXIT
+  trap 'release; rm -rf "$tmp"' EXIT
   trap 'exit 130' INT TERM HUP
 }
 
 machines() {
-  local usage='agent-workspace-remote machines [--on LABEL] [--project DIR]' label="" project=""
+  local usage='agent-workspace-remote machines [--on LABEL] [--copies] [--project DIR]' label="" project="" copies=""
   while [ $# -gt 0 ]; do
     case $1 in --on=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -365,14 +407,23 @@ machines() {
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
         case $1 in --on) label_is "$2" ;; --project) project_is "$2" ;; esac
         shift 2 ;;
+      --copies) copies=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "machines: unknown argument \"$1\"; $usage" ;;
     esac
   done
   [ -n "$project" ] || project_is .
   new_tmp
-  ask machines "$project" "$label"
-  tail -n +2 "$asked/reply"
+  if [ -n "$copies" ]; then
+    share_connection
+    ask copies "$project" "$label"
+    run=${tmp##*.}
+    copies_script >"$tmp/copies"
+    each_machine copies_on "not listed" 2
+  else
+    ask machines "$project" "$label"
+    tail -n +2 "$asked/reply"
+  fi
 }
 
 # ====== THE MACHINE ======
@@ -443,22 +494,56 @@ quoted() {  # quoted ARG...: ARGs as words for sh
   done
 }
 
-# on_host SCRIPT-FILE: run there by sh, whatever the login shell is.
-on_host() { "${SSH[@]}" -- "$host" 'exec sh -s' <"$1"; }
+# on_host SCRIPT-FILE [NAME]: run there by sh, whatever the login shell is.
+# NAME: one that ps shows there, as long as it runs.
+on_host() { "${SSH[@]}" -- "$host" "exec sh -s ${2:-}" <"$1"; }
 
 # The scripts below are POSIX sh. Each is a function called on its last line,
 # in braces: sh has read all of it before it does anything. $copy is a name
 # we made, from the home folder; a list ends with a line no name can be, `/'.
 
-# The copy's folder made, or known by its marker as made here before; what
-# the last run sent and this one doesn't, deleted; the links that lead
-# nowhere made.
-prepare_script() {
-  cat <<EOS
-copy='$copy'
-say() { printf 'agent-workspace-remote: %s\n' "$machine: \$1" >&2; exit 1; }
-EOS
+# ~/$root has the copies, a folder each:
+#   made-by-agent-workspace-remote   its marker: without it, nothing in the
+#                                    folder is changed or deleted
+#   files/                           the copy itself, where COMMAND runs
+#   folder                           whose copy it is: the computer's name,
+#                                    then the folder's path, a line each
+#   jobs/                            a ticket for each job that has the copy
+#                                    or waits for it (tickets_script)
+#   sent                             the names the last job sent
+#   status                           how the last job ended
+root=.cache/agent-workspace-remote
+
+copy_name() {  # copy_name FOLDER: the name of its copy, the same each time
+  # Safe in a shell, there too: macOS's rsync can't protect another.
+  local name
+  name=$(printf '%s' "${1##*/}" | tr -c 'A-Za-z0-9._-' _ | cut -c1-40)
+  printf '%s-%s\n' "${name:-root}" \
+    "$(printf '%s\n%s' "$(uname -n)" "$1" | git -C / hash-object --stdin | cut -c1-12)"
+}
+
+assigned() {  # assigned NAME VALUE: NAME=VALUE for sh
+  local value
+  value=$(quoted "$2")
+  printf '%s=%s\n' "$1" "${value# }"
+}
+
+# What each script starts with.
+start_script() {
+  assigned root "$root"
+  assigned copy "$copy"
+  assigned machine "$machine"
+  assigned run "$run"
+  assigned ticket "$ticket"
   cat <<'EOS'
+say() { printf 'agent-workspace-remote: %s\n' "$machine: $1" >&2; exit 1; }
+ours() {  # a folder with our marker, neither of them a link
+  [ ! -L "$1" ] && [ -d "$1" ] && [ ! -L "$1/made-by-agent-workspace-remote" ] &&
+    [ -f "$1/made-by-agent-workspace-remote" ]
+}
+# This job still has the copy: it has lost it if its connection was silent
+# for so long that another job took over.
+mine() { [ -e "$ticket" ] || say "another job took over the copy, as this one was silent for too long"; }
 # No folder in the path of $1 is a link: what's there is in the copy.
 inside() {
   rest=$1 at=
@@ -469,6 +554,204 @@ inside() {
     at=$at/ rest=${rest#*/}
   done
 }
+LC_ALL=C; export LC_ALL
+unset CDPATH
+EOS
+}
+
+# Who has a copy: the job with the lowest ticket, a file jobs/NUMBER.RUN, of
+# those whose job still lives. So a dead job's ticket is passed over by all,
+# with no lock to break. While a job looks for its number its file is
+# jobs/choosing.RUN, which the others wait for: they'd miss a lower number.
+tickets_script() {
+  cat <<'EOS'
+# The job of the ticket $1 lives: its command runs, or its connection does
+# (it's touched every 5 seconds: a computer asleep or cut off leaves its
+# connection open here). $ps was read after $1 was seen.
+alive() {
+  case $ps in
+    *" aw-remote-job-${1##*.}"*) return 0 ;;
+    *" aw-remote-lock-${1##*.}"*) [ -z "$(find "$1" -mmin +2 2>/dev/null)" ] ;;
+    *) return 1 ;;
+  esac
+}
+processes() {
+  ps=$(ps -A -o args=)
+  case $ps in *" aw-remote-lock-$run"*) ;; *) say "ps doesn't show the processes there" ;; esac
+}
+# A ticket for the copy $1. Status 1: the copy is gone, or can't be written.
+enter() {
+  jobs=$1/jobs number=0
+  [ ! -L "$jobs" ] || return 1
+  { printf '%s\n' "$job" >"$jobs/choosing.$run"; } 2>/dev/null || return 1
+  for file in "$jobs"/[0-9]*.*; do
+    file=${file##*/} file=${file%%.*}
+    case $file in *[!0-9]*) continue ;; esac
+    [ "$file" -le "$number" ] || number=$file
+  done
+  number=$((number + 1))
+  ticket=$jobs/$number.$run
+  mv "$jobs/choosing.$run" "$ticket" 2>/dev/null
+}
+# $before: the ticket of the job that has the copy, empty when it's ours.
+# Those still choosing are looked at first: one that isn't by then has its
+# number, or will find ours.
+look() {
+  before='' lowest=$number lowest_id=$run
+  set -- "$jobs"/choosing.*
+  processes
+  for file; do
+    [ -e "$file" ] || continue
+    if alive "$file"; then before=$file; else rm -f "$file"; fi
+  done
+  [ -z "$before" ] || return 0
+  set -- "$jobs"/[0-9]*.*
+  processes
+  for file; do
+    id=${file##*.} at=${file##*/}
+    at=${at%%.*}
+    case $at in *[!0-9]*) continue ;; esac
+    [ "$id" != "$run" ] && [ -e "$file" ] || continue
+    if ! alive "$file"; then
+      rm -f "$file"
+    elif [ "$at" -lt "$lowest" ] || { [ "$at" -eq "$lowest" ] && expr "x$id" '<' "x$lowest_id" >/dev/null; }; then
+      # Two that chose at once may have the same number.
+      before=$file lowest=$at lowest_id=$id
+    fi
+  done
+}
+EOS
+}
+
+# The copy's folder made, or known by its marker as made here before; the
+# copy waited for, and kept until this script's input ends.
+lock_script() {
+  start_script
+  assigned computer "$(uname -n)"
+  assigned folder "$folder"
+  assigned job "$job"
+  tickets_script
+  cat <<'EOS'
+made() {
+  if [ -L "$copy" ] || { [ -e "$copy" ] && ! ours "$copy"; }; then
+    say "~/$copy is there and not ours: move it away"
+  fi
+  if [ ! -d "$copy" ]; then
+    # Its marker in it from the start, whenever this is cut.
+    new=$copy.$run
+    mkdir -p "$new/files" && : >"$new/made-by-agent-workspace-remote" &&
+      chmod 700 "$new" && mv "$new" "$copy" || say "~/$copy can't be made"
+    # Another job made it meanwhile: mv put ours in it.
+    new=$copy/${new##*/}
+    [ ! -d "$new" ] || { rm -f "$new/made-by-agent-workspace-remote" && rmdir "$new/files" "$new"; }
+  fi
+  [ ! -L "$copy/jobs" ] || say "~/$copy/jobs is a link, and nothing is deleted through one: remove it"
+  [ -d "$copy/jobs" ] || mkdir "$copy/jobs" 2>/dev/null || [ -d "$copy/jobs" ]
+}
+{
+cd || say "no home folder there"
+command -v rsync >/dev/null || say "no rsync there: install it first"
+command -v ps >/dev/null || say "no ps there: install it first"
+[ ! -L "$root" ] || say "~/$root is a link: make it a folder"
+queued='' told='' tries=0
+while :; do
+  # Gone while we wait, when it was removed: begun again.
+  while [ -z "$ticket" ] || [ ! -e "$ticket" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -le 10 ] || say "~/$copy can't be written"
+    [ "$tries" -eq 1 ] || sleep 1
+    made && enter "$copy"
+  done
+  touch -c "$ticket"
+  look
+  [ -n "$before" ] || break
+  queued=1
+  case $before in
+    "$told"|*/choosing.*) ;;
+    *)
+      told=$before
+      printf 'agent-workspace-remote: %s\n' "$machine: waiting for another job of this folder to end: $(
+        head -n 1 "$before" 2>/dev/null | tr -d '\000-\037\177')" >&2 ;;
+  esac
+  sleep 1
+done
+printf '%s\n%s\n' "$computer" "$folder" >"$copy/folder" || say "~/$copy can't be written"
+# This computer's copies, for it to say which are of a folder that's gone.
+for other in "$root"/*; do
+  ours "$other" && [ -f "$other/folder" ] || continue
+  { IFS= read -r of; IFS= read -r path; } <"$other/folder"
+  [ "$of" != "$computer" ] || printf '%s copy %s\n%s\n' "$run" "${other##*/}" "$path"
+done
+for other in "$root"/.gone-*; do
+  ! ours "$other" || echo "$run left"
+done
+echo "$run ready $ticket $queued"
+while read -r _; do touch -c "$ticket"; done
+# Its command may go on without the connection, and has the copy till it ends.
+processes
+case $ps in *" aw-remote-job-$run"*) ;; *) rm -f "$ticket" ;; esac
+exit 0
+}
+EOS
+}
+
+# lock: the copy on $host this job's, once no other has it, until release.
+# $ticket is its ticket there, $queued not empty if it had to wait. Status 255:
+# $host isn't reached; any other: it said why.
+lock() {
+  local status
+  ticket="" queued=""
+  lock_script >"$tmp/lock"
+  : >"$tmp/held"
+  rm -f "$tmp/hold"
+  mkfifo "$tmp/hold" || fail "the temp folder can't be written"
+  "${SSH[@]}" -- "$host" "exec sh -s aw-remote-lock-$run" <"$tmp/hold" >"$tmp/held" &
+  holder=$!
+  exec 9>"$tmp/hold"
+  # Ends by itself if this command is killed, and the connection with it.
+  (
+    cat "$tmp/lock" >&9
+    while kill -0 $$ 2>/dev/null && echo >&9; do sleep 5 9>&-; done
+  ) >/dev/null 2>&1 </dev/null &
+  beat=$!
+  while ! grep -q "^$run ready " "$tmp/held"; do
+    if ! kill -0 "$holder" 2>/dev/null; then
+      wait "$holder"
+      status=$?
+      holder=""
+      release
+      [ "$status" -ne 0 ] || status=1
+      return "$status"
+    fi
+    sleep 0.1
+  done
+  read -r _ _ ticket queued < <(grep "^$run ready " "$tmp/held")
+}
+
+# release: the copy is another job's to take. Its connection ended before
+# this command, so that the next one doesn't find it there.
+release() {
+  local polls=0
+  [ -n "$beat" ] || return 0
+  kill "$beat" 2>/dev/null
+  wait "$beat" 2>/dev/null
+  beat=""
+  exec 9>&-
+  [ -n "$holder" ] || return 0
+  while kill -0 "$holder" 2>/dev/null && [ "$polls" -lt 100 ]; do
+    sleep 0.05
+    polls=$((polls + 1))
+  done
+  kill "$holder" 2>/dev/null
+  wait "$holder" 2>/dev/null
+  holder=""
+}
+
+# What the last run sent and this one doesn't, deleted; the links that lead
+# nowhere made.
+prepare_script() {
+  start_script
+  cat <<'EOS'
 # Status 1: $1 is still there. In a folder that can't be entered, no test
 # tells whether it is, and rm fails.
 gone() {
@@ -494,18 +777,10 @@ link() {
   rm -rf "./$1" && ln -s "$2" "./$1"
 }
 main() {
-  LC_ALL=C; export LC_ALL
-  unset CDPATH
   cd || say "no home folder there"
-  command -v rsync >/dev/null || say "no rsync there: install it first"
-  if [ -L "$copy" ] || { [ -e "$copy" ] && [ ! -f "$copy/made-by-agent-workspace-remote" ]; }; then
-    say "~/$copy is there and not ours: move it away"
-  fi
-  if [ ! -d "$copy" ]; then
-    # Its marker in it from the start, whenever this is cut.
-    mkdir -p "$copy.$$/files" && : >"$copy.$$/made-by-agent-workspace-remote" &&
-      chmod 700 "$copy.$$" && mv "$copy.$$" "$copy" || say "~/$copy can't be made"
-  fi
+  mine
+  ours "$copy" || say "~/$copy is there and not ours: move it away"
+  [ ! -L "$copy/files" ] || say "~/$copy/files is a link, and nothing is sent or deleted through one: remove it"
   cd "$copy" && mkdir -p files && cat >new && : >>sent || say "~/$copy can't be written"
   comm -23 sent new >old || say "comm failed there"
   cd files || say "~/$copy/files can't be read"
@@ -531,12 +806,17 @@ EOS
 # COMMAND run in the copy, its status kept in a file too: ssh ends with 255
 # both for a lost connection and for a command that did.
 job_script() {
-  cat <<EOS
-copy='$copy' machine='$machine' run='$run'
-EOS
+  assigned copy "$copy"
+  assigned machine "$machine"
+  assigned run "$run"
+  assigned ticket "$ticket"
   cat <<'EOS'
 main() {
   unset CDPATH
+  cd && [ ! -e "$ticket" ] && {
+    printf 'agent-workspace-remote: %s: another job took over the copy; the command did not run\n' "$machine" >&2
+    exit 125
+  }
   cd && cd "$copy/files" || {
     printf 'agent-workspace-remote: %s: the copy, ~/%s, is gone\n' "$machine" "$copy" >&2
     exit 125
@@ -561,17 +841,230 @@ send_files() {  # send_files OPTION NAMES: $folder's NAMES there, links as OPTIO
     fail "$machine: the files couldn't be sent (rsync's exit status: ${PIPESTATUS[2]}); the command didn't run"
 }
 
+# ====== THE FILES BROUGHT BACK ======
+
+# What ran there is code that agents wrote, and may have made any file or
+# link. So the files come into $tmp/got first, and only what stays in the
+# folder is put there from it.
+
+# The paths that are there, by their number: "RUN get 2".
+get_script() {
+  start_script
+  cat <<'EOS'
+main() {
+  number=0
+  cd && mine && cd "$copy/files" || say "~/$copy/files can't be read"
+  while IFS= read -r path; do
+    number=$((number + 1))
+    if ! inside "$path"; then
+      why="it's behind a link there"
+    elif [ ! -e "$path" ] && [ ! -L "$path" ]; then
+      why="it isn't there"
+    else
+      echo "$run get $number"
+      continue
+    fi
+    printf 'agent-workspace-remote: %s\n' "$machine: not brought back, $path: $why" >&2
+  done
+  exit 0
+}
+{
+main <<'/'
+EOS
+  printf '%s\n' "${get[@]}"
+  printf '/\n}\n'
+}
+
+# leads_in PATH TARGET: the link PATH, in a folder, leads to TARGET in it. A
+# ".." after a name is refused: that name may be a link itself.
+leads_in() {
+  local at=$1 to=$2
+  case $to in /*) return 1 ;; esac
+  while :; do
+    case $to in
+      ..|../*)
+        case $at in */*) at=${at%/*} ;; *) return 1 ;; esac
+        to=${to#..}
+        to=${to#/} ;;
+      ./*) to=${to#./} ;;
+      *) break ;;
+    esac
+    while [ "${to#/}" != "$to" ]; do to=${to#/}; done
+  done
+  case /$to/ in */../*) return 1 ;; esac
+}
+
+not_placed() {  # not_placed PATH WHY: left out of what's put in the folder, said
+  rm -rf "$tmp/got/$1"
+  printf 'agent-workspace-remote: not brought back, %s: %s\n' "$1" "$2" | plain_text >&2
+}
+
+place_files() {  # what's in $tmp/got into $folder, but what would lead out of it
+  local entry path here
+  # Folders first: one that can't be read would hide what's in it.
+  find "$tmp/got" -type d -exec chmod u+rwx {} \;
+  find "$tmp/got" -print0 >"$tmp/arrived"
+  while IFS= read -r -d '' entry; do
+    [ "$entry" != "$tmp/got" ] || continue
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    path=${entry#"$tmp/got/"}
+    here=$folder/$path
+    case ${path##*/} in
+      # On macOS .GIT is .git.
+      .[gG][iI][tT]) not_placed "$path" "a .git never is"; continue ;;
+    esac
+    if [ -L "$entry" ] && ! leads_in "$path" "$(readlink "$entry")"; then
+      not_placed "$path" "a link that leads out of the folder"
+    elif [ ! -L "$entry" ] && [ -d "$entry" ]; then
+      if [ -L "$here" ]; then
+        not_placed "$path" "it's a link here, and nothing is written through one"
+      elif [ -e "$here" ] && [ ! -d "$here" ]; then
+        not_placed "$path" "it's a folder there, and a file here"
+      fi
+    elif [ ! -L "$here" ] && [ -d "$here" ]; then
+      not_placed "$path" "it's a folder here, and none there"
+    fi
+  done <"$tmp/arrived"
+  [ -d "$folder" ] && rsync -rl --ignore-times "$tmp/got/" "$folder/"
+}
+
+get_files() {  # --get's, from the copy into $folder. Status 1: they aren't all here
+  local status=0 number
+  get_script >"$tmp/get"
+  on_host "$tmp/get" >"$tmp/there" || return 1
+  while read -r number; do
+    printf './%s\0' "${get[$((number - 1))]}"
+  done < <(sed -n "s/^$run get \([0-9][0-9]*\)\$/\1/p" "$tmp/there") >"$tmp/get-names"
+  [ -s "$tmp/get-names" ] || return 0
+  mkdir "$tmp/got" || return 1
+  rsync -rl --from0 --files-from=- -e "${SSH[*]}" "$host:$copy/files/" "$tmp/got/" <"$tmp/get-names" || status=1
+  place_files || status=1
+  return "$status"
+}
+
+# ====== THE COPIES ======
+
+# gone_here NAME FOLDER: the copy NAME is FOLDER's, one of this computer that
+# is no more. Its name is made again: a job there can write FOLDER.
+gone_here() {
+  case $2 in /*) ;; *) return 1 ;; esac
+  [ ! -e "$2" ] && [ ! -L "$2" ] && [ "$(copy_name "$2")" = "$1" ]
+}
+
+remove_script() {  # remove_script NAME...: those copies removed, if no job has them
+  start_script
+  assigned job "removing the copy"
+  tickets_script
+  cat <<'EOS'
+# What's in a copy, whatever the modes a build gave its folders. The marker
+# goes last, so that one cut short is still known as ours.
+clear_all() {
+  find "$1" -type d ! -perm -700 -exec chmod u+rwx {} \;
+  rm -rf "$1/files" && rm -rf "$1/jobs" && rm -rf "$1"
+}
+remove() {
+  copy=$root/$1
+  ours "$copy" && enter "$copy" || return 0
+  look
+  [ -z "$before" ] || { rm -f "$ticket"; return 0; }
+  # Moved first: a job that comes now finds no copy, not half of one.
+  mv "$copy" "$root/.gone-$run-$1" && clear_all "$root/.gone-$run-$1" && echo "$run removed $1"
+}
+main() {
+  cd && [ -d "$root" ] && [ ! -L "$root" ] || exit 0
+  for left in "$root"/.gone-*; do
+    ! ours "$left" || clear_all "$left"
+  done
+  for name; do remove "$name"; done
+  exit 0
+}
+EOS
+  printf '{\nmain%s\n}\n' "$(quoted "$@")"
+}
+
+# The copies on $host of folders of this computer that are gone, removed.
+# Nothing of it changes how the job ended.
+remove_copies() {
+  local name path names=() paths=() i=0
+  while read -r _ _ name && IFS= read -r path; do
+    ! gone_here "$name" "$path" || { names+=("$name"); paths+=("$path"); }
+  done < <(grep -A 1 "^$run copy [A-Za-z0-9._-]*\$" "$tmp/held" | grep -v '^--$')
+  [ "${#names[@]}" -gt 0 ] || grep -q "^$run left\$" "$tmp/held" || return 0
+  (ticket="" && remove_script ${names[@]+"${names[@]}"}) >"$tmp/remove"
+  on_host "$tmp/remove" "aw-remote-lock-$run" >"$tmp/removed"
+  while [ "$i" -lt "${#names[@]}" ]; do
+    ! grep -q "^$run removed ${names[$i]}\$" "$tmp/removed" ||
+      printf 'agent-workspace-remote: %s: removed the copy of %s, a folder that is gone\n' "$machine" "${paths[$i]}" >&2
+    i=$((i + 1))
+  done
+}
+
+# A line each: RUN, its size in KB, its name, the computer and the folder it's
+# of, a tab between them.
+copies_script() {
+  local machine="" ticket=""
+  start_script
+  cat <<'EOS'
+{
+cd && [ ! -L "$root" ] || exit 0
+for copy in "$root"/*; do
+  ours "$copy" || continue
+  size=$(du -sk "$copy" 2>/dev/null) of='' path=''
+  size=${size%%[!0-9]*}
+  [ ! -f "$copy/folder" ] || { IFS= read -r of; IFS= read -r path; } <"$copy/folder"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$run" "${size:-0}" "${copy##*/}" "${of:-?}" "${path:-?}"
+done
+exit 0
+}
+EOS
+}
+
+size() {  # size KB: "41.0 MB"
+  awk -v kb="${1:-0}" 'BEGIN { if (kb < 1048576) printf "%.1f MB", kb / 1024; else printf "%.1f GB", kb / 1048576 }'
+}
+
+copies_on() {  # copies_on NAME: the copies there, said. Status 2: they can't be listed
+  local status kb name of path count=0 total=0 lines=""
+  visit "$1" "$tmp/copies"
+  status=$?
+  [ "$status" -ne 255 ] || return 2
+  if [ "$status" -ne 0 ]; then
+    printf "%s: reached, but sh doesn't run there (exit status %s)\n" "$1" "$status"
+    return 2
+  fi
+  while IFS=$'\t' read -r _ kb name of path; do
+    case $kb in ""|*[!0-9]*) kb=0 ;; esac
+    count=$((count + 1))
+    total=$((total + kb))
+    if [ "$of" = "?" ]; then
+      path="$name, of a folder not known"
+    elif [ "$of" != "$(uname -n)" ]; then
+      path="$path, of the computer $of"
+    elif gone_here "$name" "$path"; then
+      path="$path, gone: the next job there removes its copy"
+    fi
+    lines=$lines$(printf '  %9s  %s' "$(size "$kb")" "$path")$nl
+  done < <(grep "^$run$(printf '\t')" "$tmp/found")
+  case $count in
+    0) printf '%s: no copy\n' "$1" ;;
+    1) printf '%s: 1 copy, %s\n' "$1" "$(size "$total")" ;;
+    *) printf '%s: %s copies, %s\n' "$1" "$count" "$(size "$total")" ;;
+  esac
+  printf '%s' "$lines"
+}
+
 run() {
-  local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--project DIR] -- COMMAND [ARG...]'
-  local label="" project="" folder=. send=() path status name machine="" host="" tried=()
+  local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--project DIR] -- COMMAND [ARG...]'
+  local label="" project="" folder=. send=() get=() path status name machine="" host="" tried=() i got=0
   while [ $# -gt 0 ]; do
     # --NAME=VALUE is --NAME VALUE.
-    case $1 in --on=*|--folder=*|--send=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in --on=*|--folder=*|--send=*|--get=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
-      --on|--folder|--send|--project)
+      --on|--folder|--send|--get|--project)
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
         case $1 in
-          --on) label_is "$2" ;; --folder) folder=$2 ;; --send) send+=("$2") ;; --project) project_is "$2" ;;
+          --on) label_is "$2" ;; --folder) folder=$2 ;; --send) send+=("$2") ;; --get) get+=("$2") ;;
+          --project) project_is "$2" ;;
         esac
         shift 2 ;;
       -h|--help) usage; exit 0 ;;
@@ -594,36 +1087,38 @@ run() {
   new_tmp
   share_connection
 
-  local i=0
+  i=0
   while [ "$i" -lt "${#send[@]}" ]; do
-    path=${send[$i]}
-    while :; do
-      case $path in ./*) path=${path#./} ;; *//*) path=${path%%//*}/${path#*//} ;; */) path=${path%/} ;; *) break ;; esac
-    done
-    case /$path/ in
-      //*|/./|*/../*|*/./*) fail "--send ${send[$i]}: name a file or a folder in $folder, by its path from there" ;;
-    esac
+    relative --send "${send[$i]}"
     send[i]=$path
     i=$((i + 1))
   done
-  files_to_send
+  i=0
+  while [ "$i" -lt "${#get[@]}" ]; do
+    relative --get "${get[$i]}"
+    case /$path/ in
+      *"$nl"*) fail "--get: a name with a newline can't be brought back: $path" ;;
+      */.[gG][iI][tT]/*) fail "--get $path: a .git is never brought back" ;;
+    esac
+    get[i]=$path
+    i=$((i + 1))
+  done
 
-  # The same folder of the same computer has the same copy. Its name is safe
-  # in a shell, there too: macOS's rsync can't protect another.
-  name=$(printf '%s' "${folder##*/}" | tr -c 'A-Za-z0-9._-' _ | cut -c1-40)
-  name=${name:-root}-$(printf '%s\n%s' "$(uname -n)" "$folder" | git -C / hash-object --stdin | cut -c1-12)
-  copy=.cache/agent-workspace-remote/$name
+  # The same folder of the same computer has the same copy.
+  copy=$root/$(copy_name "$folder")
   run=${tmp##*.}
+  job="$(printf '%s' "$*" | tr '\n' ' ' | plain_text | cut -c1-200) (from $(date '+%Y-%m-%d %H:%M'))"
 
   while :; do
     ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
     { read -r _; read -r machine; read -r host; } <"$asked/reply"
-    # The files as they are now, not as they were before the user answered.
-    [ -z "$waited" ] || files_to_send
-    prepare_script >"$tmp/prepare"
+    tail -n +4 "$asked/reply" >"$tmp/project-send"
+    # Before a machine is connected to, as a file may not be one to send; and
+    # as they are now, not as they were before the user answered.
+    [ "${#tried[@]}" -gt 0 ] && [ -z "$waited" ] || files_to_send
     status=255
     if connect; then
-      on_host "$tmp/prepare" >&2
+      lock
       status=$?
     fi
     cat "$tmp/ssh" >&2
@@ -632,19 +1127,33 @@ run() {
     tried+=("$machine")
   done
   [ "$status" -eq 0 ] || fail "$machine can't take the files; the command didn't run"
+  # As they are once the job before has ended.
+  [ -z "$queued" ] || files_to_send
+  prepare_script >"$tmp/prepare"
+  on_host "$tmp/prepare" >&2 || fail "$machine can't take the files; the command didn't run"
   send_files -l "$tmp/plain"
   send_files -L "$tmp/followed"
 
   job_script "$@" >"$tmp/job"
   # Your ssh may send the locale along: yours, for COMMAND.
-  if [ -n "$locale" ]; then LC_ALL=$locale; else unset LC_ALL; fi
-  on_host "$tmp/job"
+  (
+    if [ -n "$locale" ]; then LC_ALL=$locale; else unset LC_ALL; fi
+    on_host "$tmp/job" "aw-remote-job-$run"
+  )
   status=$?
   if [ "$status" -eq 255 ]; then
     printf 'cd && cat %s/status\n' "$copy" >"$tmp/status"
     [ "$(on_host "$tmp/status" 2>/dev/null | tail -n 1)" = "$run 255" ] ||
       fail "the connection to $machine was lost: the command may still run there, and how it ends isn't known"
   fi
+  if [ "${#get[@]}" -gt 0 ] && ! get_files; then
+    printf 'agent-workspace-remote: %s\n' \
+      "$machine: the files couldn't all be brought back; the command's exit status: $status" >&2
+    got=1
+  fi
+  remove_copies
+  # The command's failure says more than ours.
+  [ "$got" -eq 0 ] || [ "$status" -ne 0 ] || exit 125
   exit "$status"
 }
 
@@ -683,22 +1192,50 @@ found() { sed -n "s/^$run $1 *//p" "$tmp/found"; }  # found WHAT: what check_scr
 
 line() { printf '  %-11s %s\n' "$1" "$2"; }
 
-# check_machine NAME HOST: what's said of it. Status 1: something is missing;
-# 2: it couldn't be checked.
-check_machine() {
-  local host=$2 status missing value
+# visit NAME SCRIPT: SCRIPT run on $host, what it said in $tmp/found. Status
+# 255: NAME isn't reached, said.
+visit() {
+  local status=255
   if connect; then
-    on_host "$tmp/check" >"$tmp/found.raw" 2>"$tmp/ssh"
+    on_host "$2" >"$tmp/found.raw" 2>"$tmp/ssh"
     status=$?
-  else
-    status=255
   fi
   if [ "$status" -eq 255 ]; then
     printf "%s: can't be reached over SSH\n" "$1"
     plain_text <"$tmp/ssh" | sed 's/^/  /'
-    return 2
+    return 255
   fi
   plain_text <"$tmp/found.raw" >"$tmp/found"
+  return "$status"
+}
+
+# each_machine FUNCTION NOT-DONE LINE: FUNCTION called with the name of each
+# of Emacs's reply that you trust, from LINE on, its host in $host. Its status 1
+# ends this command with 1, 2 with 125, as a machine you don't trust does:
+# those are NOT-DONE.
+each_machine() {
+  local name host trusted lacking="" undone=""
+  while read -r name host trusted; do
+    if [ "$trusted" != trusted ]; then
+      printf "%s: %s, as you don't trust it yet: M-x agent-workspace-remote-trust\n" "$name" "$2"
+      undone="$undone, $name"
+      continue
+    fi
+    "$1" "$name"
+    case $? in 1) lacking=1 ;; 2) undone="$undone, $name" ;; esac
+  done < <(tail -n "+$3" "$asked/reply")
+  [ -z "$undone" ] || printf 'agent-workspace-remote: %s: %s\n' "$2" "${undone#, }" >&2
+  [ -z "$lacking" ] || exit 1
+  [ -z "$undone" ] || exit 125
+}
+
+# check_machine NAME: what's said of it. Status 1: something is missing; 2: it
+# couldn't be checked.
+check_machine() {
+  local status missing value
+  visit "$1" "$tmp/check"
+  status=$?
+  [ "$status" -ne 255 ] || return 2
   if [ "$status" -eq 127 ]; then
     missing="sh"
   elif [ "$status" -ne 0 ] || ! grep -q "^$run missing" "$tmp/found"; then
@@ -729,7 +1266,7 @@ plain_text() { tr -d '\000-\010\013-\037\177'; }  # a machine's text, safe in a 
 
 check() {
   local usage='agent-workspace-remote check [MACHINE] [--project DIR]'
-  local project="" name="" host trusted needs lacking="" unchecked=""
+  local project="" name="" needs
   while [ $# -gt 0 ]; do
     case $1 in --project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -752,25 +1289,14 @@ check() {
   run=${tmp##*.}
   { read -r _; read -r needs; } <"$asked/reply"
   # shellcheck disable=SC2086 # a command each
-  check_script sh rsync $needs >"$tmp/check"
-  while read -r name host trusted; do
-    if [ "$trusted" != trusted ]; then
-      printf "%s: not checked, as you don't trust it yet: M-x agent-workspace-remote-trust\n" "$name"
-      unchecked="$unchecked, $name"
-      continue
-    fi
-    check_machine "$name" "$host"
-    case $? in 1) lacking=1 ;; 2) unchecked="$unchecked, $name" ;; esac
-  done < <(tail -n +3 "$asked/reply")
-  [ -z "$unchecked" ] || printf 'agent-workspace-remote: not checked: %s\n' "${unchecked#, }" >&2
-  [ -z "$lacking" ] || exit 1
-  [ -z "$unchecked" ] || exit 125
+  check_script sh rsync ps $needs >"$tmp/check"
+  each_machine check_machine "not checked" 3
 }
 
 # Names compared and sorted as bytes.
 locale=${LC_ALL:-}
 export LC_ALL=C
-lists=0 asks=0 tmp="" copy="" run="" asked="" waited=""
+lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" holder="" beat="" ticket="" queued="" job="" told_unsent=$nl
 [ $# -gt 0 ] || { usage >&2; exit 125; }
 case $1 in
   -h|--help|help) usage ;;

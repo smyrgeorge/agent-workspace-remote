@@ -34,11 +34,15 @@
 ;;        The project's machines as JSON, those with LABEL if it isn't empty.
 ;;   machine PROJECT-DIR LABEL [TRIED...]
 ;;        The first machine with LABEL that isn't one of TRIED, trusted:
-;;        its name, then its host, a line each.
+;;        its name, its host, then each path that the project's `send'
+;;        names, a line each.
 ;;   check PROJECT-DIR NAME
 ;;        What to check: the commands the project needs, on a line; then its
 ;;        machines, or NAME alone if it isn't empty, a line each: its name,
 ;;        its host, and "trusted" or "not-trusted".  It asks you nothing.
+;;   copies PROJECT-DIR LABEL
+;;        The machines with LABEL, all if it's empty, a line each as `check'
+;;        has them.  It asks you nothing.
 ;;
 ;; `reply' has "ok" on its first line, then that; or "failed", then why.
 ;; `said' has what to tell whoever runs the command meanwhile.  Not JSON but
@@ -95,6 +99,28 @@ Its quotes as they are, for a terminal, not curved as `user-error' does."
             :problems (vconcat problems)))
      'utf-8)))
 
+(defun agent-workspace-remote--machine-lines (project machines)
+  "A line for each of PROJECT's MACHINES: \"buildbox HOST trusted\"."
+  (mapcar (lambda (machine)
+            (format "%s %s %s" (plist-get machine :name) (plist-get machine :host)
+                    (if (agent-workspace-remote--trusted-p project machine) "trusted" "not-trusted")))
+          machines))
+
+(defun agent-workspace-remote--request-copies (dir project label)
+  "Answer DIR's request for PROJECT's machines with LABEL, to list copies on."
+  (pcase-let* ((`(,machines . ,problems) (agent-workspace-remote--machines project))
+               (labelled (agent-workspace-remote--labelled machines label)))
+    (when problems
+      (apply #'agent-workspace-remote--write dir "said" problems))
+    (unless labelled
+      (agent-workspace-remote--request-fail
+       "%s" (if (equal label "")
+                (format "%s lists no machine in its crew.json (settings.remote.machines)" (directory-file-name project))
+              (agent-workspace-remote--no-machine project machines label nil))))
+    (apply #'agent-workspace-remote--write dir "reply" "ok"
+           (agent-workspace-remote--machine-lines project labelled))
+    t))
+
 (defun agent-workspace-remote--request-check (dir project name)
   "Answer DIR's request for what to check of PROJECT's machine NAME.
 NAME empty: of each."
@@ -113,10 +139,7 @@ NAME empty: of each."
        (mapconcat (lambda (machine) (plist-get machine :name)) machines ", ")))
     (apply #'agent-workspace-remote--write dir "reply" "ok"
            (string-join (agent-workspace-remote--needs project) " ")
-           (mapcar (lambda (machine)
-                     (format "%s %s %s" (plist-get machine :name) (plist-get machine :host)
-                             (if (agent-workspace-remote--trusted-p project machine) "trusted" "not-trusted")))
-                   checked))
+           (agent-workspace-remote--machine-lines project checked))
     t))
 
 (defun agent-workspace-remote--no-machine (project machines label tried)
@@ -140,14 +163,16 @@ already."
   (pcase-let* ((`(,machines . ,problems) (agent-workspace-remote--machines project))
                (machine (seq-find (lambda (machine) (not (member (plist-get machine :name) tried)))
                                   (agent-workspace-remote--labelled machines label)))
-               (name (plist-get machine :name)))
+               (name (plist-get machine :name))
+               ;; Read first: wrong, it's said before you're asked anything.
+               (send (agent-workspace-remote--send project)))
     (unless (or tried again (not problems))
       (apply #'agent-workspace-remote--write dir "said" problems))
     (cond
      ((not machine)
       (agent-workspace-remote--request-fail "%s" (agent-workspace-remote--no-machine project machines label tried)))
      ((agent-workspace-remote--trusted-p project machine)
-      (agent-workspace-remote--write dir "reply" "ok" name (plist-get machine :host))
+      (apply #'agent-workspace-remote--write dir "reply" "ok" name (plist-get machine :host) send)
       t)
      ((not (member project (agent-workspace-crews)))
       (agent-workspace-remote--request-fail
@@ -197,6 +222,7 @@ you've answered a question."
           t)
          ("machine" (agent-workspace-remote--request-machine dir project label tried))
          ("check" (agent-workspace-remote--request-check dir project label))
+         ("copies" (agent-workspace-remote--request-copies dir project label))
          (_ (agent-workspace-remote--request-fail
              "unknown request %s: Emacs has another version of agent-workspace-remote loaded" op)))))))
 

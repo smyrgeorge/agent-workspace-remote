@@ -21,6 +21,8 @@ you're asked before a machine is first used ([A project's machines](docs/machine
 bin/agent-workspace-remote run --on heavy -- make test
 ```
 
+Each folder has a copy of its own on a machine, one job at a time in it, and `--get` brings files back from it.
+
 `bin/agent-workspace-remote check` says what a machine lacks before a job fails there
 ([Checking a machine](docs/machines.md#checking-a-machine)).
 
@@ -35,8 +37,8 @@ bin/agent-workspace-remote run --on heavy -- make test
 - Emacs 29.1 or later.
 - [Agent workspace](https://github.com/smyrgeorge/agent-workspace) and [Agent UI](https://github.com/smyrgeorge/agent-ui),
   not on MELPA yet: install them from GitHub first.
-- For the command: your Emacs with its server running (`M-x server-start`), bash, `git`, `rsync` and `ssh` here, `sh`
-  and `rsync` on the machine.
+- For the command: your Emacs with its server running (`M-x server-start`), bash, `git`, `rsync` and `ssh` here, `sh`,
+  `rsync` and `ps` on the machine.
 
 ## Install
 

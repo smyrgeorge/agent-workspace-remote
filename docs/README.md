@@ -7,6 +7,6 @@ over SSH, for its heavy jobs and later its agents. It's being built: [what works
 
 - [Getting started](getting-started.md): what it needs, and installing it.
 - [A project's machines](machines.md): listing them in `crew.json`, their labels, trusting them, checking what
-  one lacks (`agent-workspace-remote check`), `agent-workspace-remote machines`.
+  one lacks (`agent-workspace-remote check`), `agent-workspace-remote machines`, the copies on them.
 - [Running a command on another machine](run.md): `agent-workspace-remote run`, its connection, the files
-  it sends, its exit status.
+  it sends and brings back, the folder's copy, its exit status.
