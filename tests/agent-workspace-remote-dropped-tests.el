@@ -50,20 +50,37 @@ Of a job that ends meanwhile, its files too, and of one that goes on."
 
 (ert-deftest agent-workspace-remote-dropped/the-connection-stays-lost ()
   "The network cut for longer than it's tried again: 125, saying so.
-The machine stops the job, all of it, by itself."
+The machine stops the job, all of it, by itself.  Its shell there, which has
+the folder's copy, ends as the job does, and doesn't count the silence anew: nor
+does that of a job that ended by itself meanwhile."
   (agent-workspace-remote-test-with-machine started
     (let* ((machine (agent-workspace-remote-test-jobs--quick started))
-           (process-environment (cons "AGENT_WORKSPACE_REMOTE_RECONNECT=15" process-environment))
-           (run (agent-workspace-remote-test-run--start
-                 machine (agent-workspace-remote-test-run--repository "project" "a" "a")
-                 "--" "sh" "-c" (agent-workspace-remote-test-jobs--family 1501))))
-      (agent-workspace-remote-test-run--says run "started")
+           ;; The machine waits for twice that.
+           (process-environment (cons "AGENT_WORKSPACE_REMOTE_RECONNECT=25" process-environment))
+           (runs (mapcar (lambda (script)
+                           (agent-workspace-remote-test-run--start
+                            machine (agent-workspace-remote-test-run--repository "project" "a" "a")
+                            "--" "sh" "-c" script))
+                         (list (agent-workspace-remote-test-jobs--family 1501)
+                               "echo started; sleep 30; exit 3")))
+           cut)
+      (dolist (run runs) (agent-workspace-remote-test-run--says run "started"))
       (agent-workspace-remote-test-jobs--network machine "down")
-      (let ((end (agent-workspace-remote-test-command-end run)))
-        (should (equal (list 125 "started\n") (list (plist-get end :status) (plist-get end :out))))
-        (should (string-match-p "the connection to buildbox was lost, and didn't come back in 15 seconds: the command may still run there"
-                                (plist-get end :err))))
-      (agent-workspace-remote-test-jobs--none-left machine "sleep 1501"))))
+      (setq cut (float-time))
+      (dolist (run runs)
+        (let ((end (agent-workspace-remote-test-command-end run)))
+          (should (equal (list 125 "started\n") (list (plist-get end :status) (plist-get end :out))))
+          (should (string-match-p "the connection to buildbox was lost, and didn't come back in 25 seconds: the command may still run there"
+                                  (plist-get end :err)))))
+      (agent-workspace-remote-test-jobs--none-left machine "aw-remote-job-")
+      ;; Counted anew, it's 75 seconds at least.
+      (should (< (- (float-time) cut) 68))
+      (should (equal "" (agent-workspace-remote-test-jobs--left machine "sleep 1501")))
+      ;; For a command here that comes back.
+      (should (equal '("3" "silent")
+                     (sort (split-string (agent-workspace-remote-test-run--on-machine
+                                          machine "cat .cache/agent-workspace-remote/*/runs/*/status"))
+                           #'string<))))))
 
 (ert-deftest agent-workspace-remote-dropped/the-machine-restarted ()
   "The machine restarted while the job runs: 125, as its end isn't known."

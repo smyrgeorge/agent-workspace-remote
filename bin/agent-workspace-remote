@@ -934,10 +934,13 @@ stop_all() {  # all of $pids: told to end, and killed after 5 seconds
     nap
   done
 }
+# The silence so far, for the shell that goes on counting it.
+leave() { echo "$silent $last $heard" >"$dir/silence"; exit 0; }
 # The command stopped, with all it started, when it has to be. Whoever makes
 # `ending' first, this or the command's end, says how it ended.
 watch() {
   spent=0 silent=0 heard='' last=$(date +%s)
+  trap leave TERM
   while :; do
     nap
     tick
@@ -952,13 +955,13 @@ watch() {
     else
       continue
     fi
-    mkdir "$dir/ending" || exit 0
+    mkdir "$dir/ending" || leave
     echo "$why" >"$dir/why"
     tries=0
     until [ -s "$dir/pid" ] || [ "$tries" -ge 25 ]; do tries=$((tries + 1)); nap; done
     root=$(cat "$dir/pid") groups='' all=1
     stop_all
-    exit 0
+    leave
   done
 }
 main() {
@@ -995,12 +998,16 @@ main() {
     root='' groups=$(cat "$dir/pid") all='' rounds=0
     while members; [ -n "$pids" ] && [ "$rounds" -lt 25 ]; do rounds=$((rounds + 1)); nap; done
     stop_all
+    wait "$watcher"
   else
     wait "$watcher"
     end=$(cat "$dir/why")
   fi
   echo "$end" >"$dir/status.part" && mv "$dir/status.part" "$dir/status"
+  # Not counted anew: the folder's other jobs wait for the copy meanwhile. No
+  # file: the watcher had only just begun.
   silent=0 heard='' last=$(date +%s)
+  [ ! -s "$dir/silence" ] || read -r silent last heard <"$dir/silence"
   until [ -e "$dir/done" ] || [ -e "$dir/stop" ] || [ -e "$dir/gone" ]; do
     [ "$silent" -lt "$quiet" ] || exit 0
     nap
