@@ -107,8 +107,11 @@
 
 (defun agent-workspace-remote-unload-function ()
   "Agent workspace remote unloaded (`unload-feature'): its pane removed.
-nil: the rest of the unloading as usual."
+A flow's commands aren't run by it any more.  nil: the rest of the unloading
+as usual."
   (agent-workspace-pane-remove 'machines)
+  (when (eq agent-workspace-runs-on-function #'agent-workspace-remote--flow-command)
+    (setq agent-workspace-runs-on-function nil))
   nil)
 
 (provide 'agent-workspace-remote)
