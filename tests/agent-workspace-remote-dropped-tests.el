@@ -82,6 +82,32 @@ does that of a job that ended by itself meanwhile."
                                           machine "cat .cache/agent-workspace-remote/*/runs/*/status"))
                            #'string<))))))
 
+(ert-deftest agent-workspace-remote-dropped/the-copy-taken-meanwhile ()
+  "Asleep for so long that another job took the copy: 125, its end not known.
+It isn't said that the command didn't run."
+  (agent-workspace-remote-test-with-machine machine
+    (let* ((process-environment (cons "AGENT_WORKSPACE_REMOTE_RECONNECT=10" process-environment))
+           (dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
+           (run (agent-workspace-remote-test-run--start machine dir "--" "sh" "-c" "echo started; sleep 2001")))
+      (cl-flet ((all-of-it (signal)
+                  (agent-workspace-remote-test-machine-call
+                   "/bin/kill" (concat "-" signal) "--" (format "-%d" (process-id run)))))
+        (agent-workspace-remote-test-run--says run "started")
+        (all-of-it "STOP")
+        (unwind-protect
+            (progn
+              ;; Its lock's connection, which the machine would give 2 minutes.
+              (agent-workspace-remote-test-machine-exec machine "pkill" "-f" "aw-remote-lock-")
+              (agent-workspace-remote-test-ends
+               (agent-workspace-remote-test-command-end
+                (agent-workspace-remote-test-run--start machine dir "--" "true"))
+               0 "waiting for another job of this folder"))
+          (all-of-it "CONT")))
+      (let ((end (agent-workspace-remote-test-command-end run)))
+        (should (equal (list 125 "started\n") (list (plist-get end :status) (plist-get end :out))))
+        (should (string-match-p "buildbox: the command is gone, and how it ended isn't known" (plist-get end :err)))
+        (should-not (string-match-p "didn't run" (plist-get end :err)))))))
+
 (ert-deftest agent-workspace-remote-dropped/the-machine-restarted ()
   "The machine restarted while the job runs: 125, as its end isn't known."
   (agent-workspace-remote-test-with-machine started

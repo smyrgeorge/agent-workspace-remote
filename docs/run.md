@@ -48,6 +48,8 @@ The command doesn't need the connection: it goes on, and its output is kept on t
 - **The machine stops the command** once it hasn't heard from your computer for 7 minutes. So a computer asleep for
   longer than that loses the job, and so does `agent-workspace-remote` suspended with Ctrl-Z.
 - **A reader of the output that pauses,** such as `less` left on a page, doesn't stop the command.
+- **If another job of the folder took the copy meanwhile,** it ends with 125, and says that how the command ended isn't
+  known.
 - **While the files are sent,** before the command begins, a lost connection ends it with 125 at once.
 
 It sees a lost connection after 45 to 60 seconds.

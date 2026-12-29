@@ -1026,13 +1026,15 @@ EOS
 
 # What's new since $out_at and $err_at, at most 4 MB of each: "RUN new OUT ERR
 # END", the numbers of bytes that follow, and once they're the last, how it
-# ended. It waits for something new, 10 seconds at most.
+# ended. It waits for something new, 10 seconds at most. END is "none" if the
+# job never began, and "lost" if it's gone without a word of how it ended.
 more_script() {
   assigned copy "$copy"
   assigned run "$run"
   assigned asked "$asks"
   assigned out_at "$out_at"
   assigned err_at "$err_at"
+  assigned begun "$begun"
   printf '%s\n' "$NAP"
   cat <<'EOS'
 new() {  # new FILE FROM: $new, how many bytes to send
@@ -1041,6 +1043,8 @@ new() {  # new FILE FROM: $new, how many bytes to send
 }
 main() {
   cd && cd "$copy/runs/$run" || {
+    # It began: the job that has the copy now removed what it left.
+    [ -z "$begun" ] || { echo "$run new 0 0 lost"; exit 0; }
     # Never begun, and from now on it can't be.
     cd && mkdir -p "$copy/runs" && mkdir "$copy/runs/$run"
     echo "$run new 0 0 none"
@@ -1143,7 +1147,8 @@ start_job() {  # start_job COMMAND [ARG...]: begun on $host, which has it from n
     if ! kill -0 "$pid" 2>/dev/null; then
       wait "$pid"
       status=$?
-      # Lost meanwhile: whether it began is seen there.
+      # Lost meanwhile: whether it began is seen there, if it wasn't said.
+      ! grep -q "^$run started\$" "$tmp/started" || begun=1
       [ "$status" -ne 255 ] || return 0
       started=""
       cat "$tmp/ssh" >&2
@@ -1151,6 +1156,7 @@ start_job() {  # start_job COMMAND [ARG...]: begun on $host, which has it from n
     fi
     pause 0.05
   done
+  begun=1
   # The job needs it no more.
   kill "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
@@ -1179,6 +1185,7 @@ follow() {
       [ -z "$lost" ] || note "$machine: connected again"
       lost=""
       read -r out err end <<<"$line"
+      [ "$end" = none ] || begun=1
       if ! show_new "$out" "$err"; then
         stop_job
         fail "the output can't be written here: the command was stopped on $machine"
@@ -1516,7 +1523,7 @@ run() {
       status=124 ;;
     silent) fail "$machine stopped the command, as it hadn't heard from here for $(in_minutes "$quiet")" ;;
     none) fail "the connection to $machine was lost before the command began; it didn't run" ;;
-    *[!0-9]*) fail "$machine: the command is gone, and how it ended isn't known: was the machine started again?" ;;
+    *[!0-9]*) fail "$machine: the command is gone, and how it ended isn't known: the machine was started again, or another job of this folder took the copy" ;;
     *) status=$end ;;
   esac
   if [ "${#get[@]}" -gt 0 ] && ! get_files; then
@@ -1674,7 +1681,7 @@ check() {
 # Names compared and sorted as bytes.
 locale=${LC_ALL:-}
 export LC_ALL=C
-lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" holder="" beat="" pulse="" ticket="" queued="" job="" started="" told_unsent=$nl
+lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" holder="" beat="" pulse="" begun="" ticket="" queued="" job="" started="" told_unsent=$nl
 [ $# -gt 0 ] || { usage >&2; exit 125; }
 case $1 in
   -h|--help|help) usage ;;
