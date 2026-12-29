@@ -110,8 +110,8 @@ Work left there by what still ran once it was brought back, too."
 ;; ====== WHAT'S LEFT THERE ======
 
 (defun agent-workspace-remote-worktree-refused-tests--git (dir)
-  "What a sync leaves alone in the project of DIR: other branches, tags, its git folder.
-Not the branch agent, whose commits come."
+  "What a sync leaves alone in the project of DIR.
+Its other branches, tags and git folder; not the branch agent, whose commits come."
   (agent-workspace-remote-test-machine-call
    "sh" "-c" (concat "cd \"$1\" && git for-each-ref | grep -v refs/heads/agent;"
                      " cd \"$(git rev-parse --git-common-dir)\" && cat config && ls hooks && git --git-dir=. stash list")
