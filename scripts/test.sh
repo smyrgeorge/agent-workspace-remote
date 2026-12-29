@@ -304,6 +304,8 @@ if [ "$skipped" -gt 0 ]; then
       printf '  SKIPPED  %s (%s)\n' "$test" "$file"
     done
   done <"$run/jobs"
+  # Why, for those that say it ("Skipped: ...").
+  cat "$run"/*.log | sed -n 's/^Skipped: /  /p' | sort -u
 fi
 if [ ${#failed[@]} -gt 0 ]; then
   echo
