@@ -1,0 +1,47 @@
+;;; agent-workspace-remote-tests.el --- Tests for Agent workspace remote: the package  -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; agent-workspace-remote.el: the package loads, Agent workspace with it, its
+;; customization group in Agent workspace's, and its header names what it's
+;; built on.  Each package file has a test file of its own.
+
+;;; Code:
+
+(require 'agent-workspace-remote-test-helper)
+(require 'lisp-mnt)
+
+(ert-deftest agent-workspace-remote/loads-with-agent-workspace ()
+  "The package loads, and Agent workspace with it: it's built on it."
+  (should (featurep 'agent-workspace-remote))
+  (should (featurep 'agent-workspace)))
+
+(ert-deftest agent-workspace-remote/its-group-in-agent-workspaces ()
+  "Its customization group is found from Agent workspace's."
+  (should (member '(agent-workspace-remote custom-group)
+                  (get 'agent-workspace 'custom-group))))
+
+(ert-deftest agent-workspace-remote/package-requires ()
+  "Its Package-Requires: Emacs 29.1 and Agent workspace, nothing else.
+Agent UI and agent-shell come with Agent workspace."
+  (let ((requires (with-temp-buffer
+                    (insert-file-contents
+                     (expand-file-name "agent-workspace-remote.el" agent-workspace-remote-test-root))
+                    (car (read-from-string (lm-header "Package-Requires"))))))
+    (should (equal (mapcar #'car requires) '(emacs agent-workspace)))
+    (should (equal (cadr (assq 'emacs requires)) "29.1"))))
+
+(ert-deftest agent-workspace-remote/a-test-file-for-each-package-file ()
+  "Each package file X.el has its tests in tests/X-tests.el."
+  (let ((files (remove "agent-workspace-remote-autoloads.el"
+                       (directory-files agent-workspace-remote-test-root nil
+                                        "\\`agent-workspace-remote.*\\.el\\'"))))
+    (should (member "agent-workspace-remote.el" files))
+    (should-not (seq-remove
+                 (lambda (file)
+                   (file-exists-p (expand-file-name (concat (file-name-base file) "-tests.el")
+                                                    agent-workspace-remote-test-dir)))
+                 files))))
+
+(provide 'agent-workspace-remote-tests)
+;;; agent-workspace-remote-tests.el ends here

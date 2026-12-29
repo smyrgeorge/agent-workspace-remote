@@ -1,0 +1,8 @@
+# Agent workspace remote documentation
+
+Agent workspace remote gives an [Agent workspace](https://github.com/smyrgeorge/agent-workspace) crew remote machines,
+over SSH, for its heavy jobs and later its agents. It's being built: [what works now](../README.md#status).
+
+## Contents
+
+- [Getting started](getting-started.md): what it needs, and installing it.
