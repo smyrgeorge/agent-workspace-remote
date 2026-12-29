@@ -121,7 +121,7 @@ JOBS: (ID STATE AGE COMMAND AGENT) each, of this computer."
        "Jobs · 1 on remote machines, 1 waiting"
        "buildbox +you +make test +agent-workspace +4m 12s +▶ running +\\[Cancel\\]"
        "buildbox.* +sam +make lint +agent-workspace +6m +⧗ waiting +\\[Cancel\\]"
-       "RET a job's output · x cancel it · gr now")
+       "RET a job's output · x cancel it\\'")
       (should (= 1 (cl-loop with at = 0 while (string-match "make lint" text at) count t do (setq at (match-end 0)))))
       (should (memq 'agent-ui-warning (agent-workspace-remote-test-pane--face text "94%")))
       (should-not (memq 'agent-ui-warning (agent-workspace-remote-test-pane--face text "91%")))
@@ -153,11 +153,25 @@ JOBS: (ID STATE AGE COMMAND AGENT) each, of this computer."
       (should (= 7 (seq-count (lambda (y) (= y 18)) slices))))))
 
 (ert-deftest agent-workspace-remote-pane/no-machine ()
-  "With no machine listed: this computer, and how to add one."
+  "With no machine listed: this computer, and nothing under its box."
   (agent-workspace-remote-test-pane--with nil
     (agent-workspace-remote-test-pane--has
      (agent-workspace-remote-test-pane--draw 110)
-     "Machines · 1 " (concat (agent-workspace-remote--own-name) " +reading…") "No remote machine yet: .*crew\\.json")))
+     "Machines · 1 " (concat (agent-workspace-remote--own-name) " +reading…"))
+    (should (= 1 (length (agent-workspace-remote--pane-components agent-workspace-remote-test-pane--project
+                                                                  (agent-ui-context :width 110)))))))
+
+(ert-deftest agent-workspace-remote-pane/warnings ()
+  "Under the boxes: what's wrong in crew.json, and that no server runs."
+  (agent-workspace-remote-test-pane--with nil
+    (plist-put (gethash agent-workspace-remote-test-pane--project agent-workspace-remote--readings)
+               :problems '("buildbox has no host"))
+    (agent-workspace-remote-test-pane--has (agent-workspace-remote-test-pane--draw 110)
+                                           "Machines · 1 " "buildbox has no host\\'"))
+  (agent-workspace-remote-test-pane--with (agent-workspace-remote-test-pane--rows)
+    (dlet ((server-process nil))
+      (agent-workspace-remote-test-pane--has (agent-workspace-remote-test-pane--draw 110)
+                                             "Jobs · 1 " "M-x server-start\n" "RET a job's output"))))
 
 ;; ====== IN THE APP ======
 

@@ -575,13 +575,10 @@ WIDTH columns, each cut to them."
                         (if (zerop (cdr tally)) "" (format ", %d waiting" (cdr tally))))
                 (agent-workspace-remote--jobs-lines project jobs width now))))
        (mapcar (lambda (problem) (text problem 'agent-ui-warning)) problems)
-       (unless (or (cdr rows) problems)
-         (list (text (concat "No remote machine yet: list one in this project's .agent-workspace/crew.json, under"
-                             " settings, remote, machines: \"buildbox\": {\"host\": \"buildbox\"}")
-                     'agent-ui-muted)))
        (when (and (cdr rows) (not (bound-and-true-p server-process)))
          (list (text "The remote machines are read through this Emacs's server: M-x server-start" 'agent-ui-warning)))
-       (list (text (if jobs "RET a job's output · x cancel it · gr now" "gr now") 'agent-ui-muted))))))
+       (when jobs
+         (list (text "RET a job's output · x cancel it" 'agent-ui-muted)))))))
 
 ;; ====== SHOWN ======
 

@@ -26,7 +26,8 @@ Your computer is first, then the machines [the project lists](machines.md#the-li
 - **A machine that doesn't answer** is `unreachable`, with when it was last seen. It's tried again by itself.
 - **A machine you don't trust yet** is listed, and not connected to. `[Trust…]` shows it to you and asks, as
   [`M-x agent-workspace-remote-trust`](machines.md#trusting-a-machine) does.
-- **With no machine listed,** it shows your computer, and how to add one.
+- **With no machine listed,** it shows your computer alone. To add one, list it in the project's `crew.json`, under
+  `settings`, `remote`, `machines`: `"buildbox": {"host": "buildbox"}` ([the whole file](machines.md#the-list)).
 - **In a narrow window** the bars go first, then the columns.
 
 It's read every 5 seconds while the pane is shown, and never else: the last 10 minutes fill up as you look. `gr` reads
