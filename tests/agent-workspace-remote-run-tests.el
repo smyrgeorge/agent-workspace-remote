@@ -298,11 +298,12 @@ Its command runs neither there nor here."
          (copy (string-trim (agent-workspace-remote-test-run--there dir nil "pwd"))))
     (agent-workspace-remote-test-run--write dir "b" "b")
     ;; Root's, not read-only: GNU rsync makes a folder of its own user's
-    ;; writable, and sends the files (macOS's fails).
-    (agent-workspace-remote-test-machine-exec machine "chown" "root" copy)
+    ;; writable, and sends the files (macOS's fails).  Its group's too: with a
+    ;; umask of 002 here, the folder is its group's to write there.
+    (agent-workspace-remote-test-machine-exec machine "chown" "root:root" copy)
     (unwind-protect
         (agent-workspace-remote-test-run--fails machine dir "buildbox: the files couldn't be sent")
-      (agent-workspace-remote-test-machine-exec machine "chown" "builder" copy))))
+      (agent-workspace-remote-test-machine-exec machine "chown" "builder:builder" copy))))
 
 (ert-deftest agent-workspace-remote-run/a-file-not-deleted ()
   "A file deleted here that can't be deleted there ends it with 125.
