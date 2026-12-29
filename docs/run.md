@@ -35,11 +35,12 @@ agent-workspace-remote run --host buildbox --send .deps -- make test
 ```
 
 Links in what `--send` names are sent as the files they lead to. Where one leads to a git checkout, only the files git
-lists there are sent: not its `.git`, nor what it ignores. What's left out of a link is said.
+lists there are sent: not its `.git`, nor what it ignores. What's left out of a link is said. A `.git` that `--send`
+names, by a link too, is refused, and so is a folder that can't be read.
 
 The copy stays on the machine, in `~/.cache/agent-workspace-remote/`, and the same folder gets the same copy again:
 
-- Only what changed is sent, and a file deleted here is deleted there.
+- Only what changed is sent, and a file deleted here is deleted there. If it can't be, the command doesn't run.
 - What a build made there stays, so the next one is quicker.
 - Nothing comes back but the output and the exit status.
 - Don't run two commands on one folder at once: they'd share its copy.

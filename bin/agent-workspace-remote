@@ -48,12 +48,17 @@ unsent() {  # unsent NAME WHY: a file of --send's left out, said
 # them): one with a newline in it is refused, not sent wrong.
 
 # listed DIR FILE: the files git lists in DIR into FILE, those deleted since
-# left out.
+# left out. In a folder that can't be read, git takes a tracked file for a
+# deleted one and leaves out a new one, with a warning and status 0.
 listed() {
-  if ! git -C "$1" ls-files -z --cached --others --exclude-standard >"$tmp/all" </dev/null ||
-     ! git -C "$1" ls-files -z --deleted >"$tmp/deleted" </dev/null; then
+  if ! git -C "$1" ls-files -z --cached --others --exclude-standard >"$tmp/all" 2>"$tmp/errors" </dev/null ||
+     ! git -C "$1" ls-files -z --deleted >"$tmp/deleted" 2>>"$tmp/errors" </dev/null; then
+    cat "$tmp/errors" >&2
     fail "git can't list the files of $1"
   fi
+  cat "$tmp/errors" >&2
+  ! grep -q -e 'Permission denied' -e 'Operation not permitted' "$tmp/errors" ||
+    fail "a file or a folder in $1 can't be read"
   [ "$(tr -dc '\n' <"$tmp/all" | wc -c)" -eq 0 ] || fail "a file's name has a newline, in $1: it can't be sent"
   tr '\0' '\n' <"$tmp/all" | sort -u >"$tmp/all.sorted"
   tr '\0' '\n' <"$tmp/deleted" | sort -u | comm -13 - "$tmp/all.sorted" >"$2"
@@ -125,6 +130,7 @@ send_file() {  # send_file NAME
 
 send_folder() {  # send_folder DIR NAME: the files in DIR, sent as NAME's
   local dir=$1 name=$2 entry file
+  [ -r "$dir" ] && [ -x "$dir" ] || fail "$name can't be sent: the folder $dir can't be read"
   if [ -e "$dir/.git" ]; then
     send_checkout "$dir" "$name"
     return
@@ -165,7 +171,7 @@ send_checkout() {  # send_checkout DIR NAME: the files git lists in DIR, a check
 send_link() {  # send_link LINK NAME: what LINK, met on the way, leads to
   local target
   if [ -d "$1" ]; then
-    target=$(real "$1") || { unsent "$2" "the folder it leads to can't be read"; return; }
+    target=$(real "$1") || fail "$2 can't be sent: the folder it leads to can't be read"
     if in_git_dir "$target"; then
       unsent "$2" "it leads into a .git, $target"
     elif asked_for "$target"; then
@@ -194,7 +200,8 @@ send_named() {  # send_named PATH: a --send's, in $folder
   local entry=$folder/$1 parents=$nl tree
   in_git_dir "/$1" && fail "--send $1: a .git is never sent"
   if [ -d "$entry" ]; then
-    tree=$(real "$entry") || fail "--send $1: it can't be read"
+    tree=$(real "$entry") || fail "--send $1: the folder can't be read"
+    in_git_dir "$tree" && fail "--send $1: it leads to $tree, and a .git is never sent"
     # Named, an ignored folder is what's asked for, a link to one too; a
     # link into a checkout's own files is that checkout's.
     if [ -L "$entry" ] && in_checkout "$tree" && ! ignored "$tree"; then
@@ -203,6 +210,8 @@ send_named() {  # send_named PATH: a --send's, in $folder
       send_folder "$tree" "$1"
     fi
   elif [ -f "$entry" ]; then
+    tree=$(real_file "$entry")
+    in_git_dir "$tree" && fail "--send $1: it leads to $tree, and a .git is never sent"
     send_file "$1"
   else
     fail "--send $1: no such file or folder in $folder"
@@ -212,9 +221,10 @@ send_named() {  # send_named PATH: a --send's, in $folder
 # without PATH <NAMES: NAMES but PATH and what's in it, sent by --send
 # instead. Status 1: a name leads to PATH, a link that stays one.
 without() {
+  # "" after each: awk compares 1.0 and 1 as numbers otherwise.
   SENT=$1 awk '
     BEGIN { path = ENVIRON["SENT"] }
-    $0 == path || index($0, path "/") == 1 { next }
+    $0 "" == path "" || index($0, path "/") == 1 { next }
     index(path, $0 "/") == 1 { bad = 1 }
     { print }
     END { exit bad }'
@@ -274,9 +284,19 @@ inside() {
     at=$at/ rest=${rest#*/}
   done
 }
+# Status 1: $1 is still there. In a folder that can't be entered, no test
+# tells whether it is, and rm fails.
 gone() {
   inside "$1" || return 0
-  if [ -L "$1" ] || [ ! -d "$1" ]; then rm -f "./$1"; fi
+  case $1 in */*)
+    # Its folder is gone, or a file now: so is $1. BSD's rm -f fails on the second.
+    at=${1%/*}
+    while [ ! -e "$at" ]; do
+      case $at in */*) at=${at%/*} ;; *) break ;; esac
+    done
+    [ ! -e "$at" ] || [ -d "$at" ] || return 0 ;;
+  esac
+  if [ -L "$1" ] || [ ! -d "$1" ]; then rm -f "./$1" || return 1; fi
   at=$1
   while :; do
     case $at in */*) at=${at%/*} ;; *) return 0 ;; esac
@@ -286,8 +306,7 @@ gone() {
 link() {
   inside "$1" || return 0
   case $1 in */*) mkdir -p "./${1%/*}" ;; esac
-  rm -rf "./$1"
-  ln -s "$2" "./$1"
+  rm -rf "./$1" && ln -s "$2" "./$1"
 }
 main() {
   LC_ALL=C; export LC_ALL
@@ -305,7 +324,9 @@ main() {
   cd "$copy" && mkdir -p files && cat >new && : >>sent || say "~/$copy can't be written"
   comm -23 sent new >old || say "comm failed there"
   cd files || say "~/$copy/files can't be read"
-  while IFS= read -r file; do gone "$file"; done <../old
+  while IFS= read -r file; do
+    gone "$file" || say "$file, no longer sent, can't be deleted from ~/$copy/files"
+  done <../old
   mv -f ../new ../sent && rm -f ../old || say "~/$copy can't be written"
 }
 links() {

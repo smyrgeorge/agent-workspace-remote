@@ -195,6 +195,55 @@ one that leads to another file of the ignored path sends it."
     (should (equal (agent-workspace-remote-test-run--files dir "--send" "deps" "--send=.env" "--send" "main")
                    '("./.env" "./.gitignore" "./deps/d" "./main/.gitignore" "./main/m")))))
 
+;; Run without a machine: they end before one is needed.
+(ert-deftest agent-workspace-remote-run/a-git-dir-named-by-a-link ()
+  "--send names a link to a .git, or what's in it through one: refused."
+  (let ((library (agent-workspace-remote-test-run--repository "library" "a" "a"))
+        (dir (agent-workspace-remote-test-run--repository "project" ".gitignore" "to-*\n")))
+    (make-symbolic-link (expand-file-name ".git" library) (expand-file-name "to-git" dir))
+    (make-symbolic-link (expand-file-name ".git/config" library) (expand-file-name "to-config" dir))
+    (dolist (name '("to-git" "to-git/config" "to-git/refs" "to-config"))
+      (let ((run (agent-workspace-remote-test-run--call nil dir "--host" "buildbox" "--send" name "--" "true")))
+        (should (equal (list name 125) (list name (plist-get run :status))))
+        (should (string-match-p (concat "--send " name ": it leads to .*, and a \\.git is never sent")
+                                (plist-get run :err)))))))
+
+(ert-deftest agent-workspace-remote-run/a-folder-that-cant-be-read ()
+  "A folder that can't be read or entered ends it with 125, and is named.
+In what --send names, behind a link there, in a checkout there, and among
+the files git lists, which takes the tracked ones for deleted."
+  (skip-unless (not (zerop (user-uid))))
+  (let ((library (agent-workspace-remote-test-run--repository "library" "shut/a" "a"))
+        (dir (agent-workspace-remote-test-run--repository
+              "project" ".gitignore" "/deps/\n/links/\n" "tracked/a" "a"))
+        (outside (make-temp-file (expand-file-name "outside-" agent-workspace-remote-test-tmp) t)))
+    (agent-workspace-remote-test-run--write dir "deps/shut/a" "a" "links/plain" "x" "new/a" "a")
+    (make-symbolic-link library (expand-file-name "links/library" dir))
+    (make-symbolic-link outside (expand-file-name "links/folder" dir))
+    (pcase-dolist (`(,folder ,name . ,options)
+                   `((,(expand-file-name "deps/shut" dir) "deps/shut" "--send" "deps")
+                     (,(expand-file-name "deps/shut" dir) "deps/shut" "--send" "deps/shut")
+                     (,outside "links/folder" "--send" "links")
+                     (,(expand-file-name "shut" library) "shut/" "--send" "links/library")
+                     (,(expand-file-name "tracked" dir) "tracked/")
+                     (,(expand-file-name "new" dir) "new/")))
+      (dolist (mode '(#o000 #o400 #o100))
+        (set-file-modes folder mode)
+        (let ((run (unwind-protect
+                       (apply #'agent-workspace-remote-test-run--call nil dir
+                              "--host" "buildbox" (append options '("--" "true")))
+                     (set-file-modes folder #o700))))
+          (should (equal (list name mode 125) (list name mode (plist-get run :status))))
+          (should (string-match-p "can't be read" (plist-get run :err)))
+          (should (string-match-p (regexp-quote name) (plist-get run :err))))))))
+
+(ert-deftest agent-workspace-remote-run/names-like-numbers ()
+  "--send of a folder 1 leaves a tracked file 1.0 in the copy."
+  (let ((dir (agent-workspace-remote-test-run--repository "project" ".gitignore" "/1/\n" "1.0" "a" "01" "b")))
+    (agent-workspace-remote-test-run--write dir "1/x" "x")
+    (should (equal (agent-workspace-remote-test-run--files dir "--send" "1")
+                   '("./.gitignore" "./01" "./1.0" "./1/x")))))
+
 (ert-deftest agent-workspace-remote-run/spaces-and-quotes ()
   "Folders, files and arguments with spaces, quotes and more go as they are."
   (let* ((names '("it's \"a\" file" "$HOME `x` \\ *" "#hash" ";semi" "-dash" "αβγ"))
@@ -271,6 +320,27 @@ Its command runs neither there nor here."
     (agent-workspace-remote-test-run--write dir "b" "b")
     (agent-workspace-remote-test-run--fails
      (agent-workspace-remote-test-machine) dir "buildbox: the files couldn't be sent")))
+
+(ert-deftest agent-workspace-remote-run/a-file-not-deleted ()
+  "A file deleted here that can't be deleted there ends it with 125.
+Each time, until it can be: the copy still has it."
+  (let ((dir (agent-workspace-remote-test-run--repository "project" "a" "a" "s/deep/q" "q"))
+        (machine (agent-workspace-remote-test-machine))
+        (copy nil))
+    (setq copy (string-trim (agent-workspace-remote-test-run--there dir nil "pwd")))
+    (delete-directory (expand-file-name "s" dir) t)
+    ;; s/deep not writable, then s not entered: no test sees the file there.
+    (pcase-dolist (`(,folder . ,mode) '(("s/deep" . "500") ("s" . "000")))
+      (let ((there (concat copy "/" folder)))
+        (cl-flet ((chmod (mode)
+                    (agent-workspace-remote-test-machine-call
+                     (expand-file-name "bin/ssh" (plist-get machine :dir)) "buildbox" "chmod" mode there)))
+          (chmod mode)
+          (dotimes (_ 2)
+            (agent-workspace-remote-test-run--fails
+             machine dir "buildbox: s/deep/q, no longer sent, can't be deleted from ~/\\.cache/"))
+          (chmod "700"))))
+    (should (equal (agent-workspace-remote-test-run--files dir) '("./a")))))
 
 (ert-deftest agent-workspace-remote-run/a-folder-not-ours ()
   "A folder in the copy's place without its marker isn't touched."
