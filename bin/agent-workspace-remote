@@ -1623,11 +1623,15 @@ stop_job() {  # the job stopped on $host, if it was begun, as this command ends 
 # runs: a job without a copy, a place and a time limit, in agents/ of ~/$root.
 # Its runs/RUN/ has, beside a job's:
 #   files/                   the folder it runs in
-#   in/N                     what it's to read, in pieces numbered from 1, each
+#   in/N.S                   what it's to read, in pieces numbered from 1, each
 #                            emptied once it was given it; one that comes empty
-#                            is the end
-#   in/N.whole               N came whole. Its being there says it: a number
-#                            written over could be cut off halfway
+#                            is the end. S: the connection it came by, as what
+#                            a lost one still brings must not go into the piece
+#                            sent again
+#   in/N.by                  the S of the N that came whole
+#   in/N.whole               N came whole, and N.by says where. Its being there
+#                            says it: a number written over could be cut off
+#                            halfway
 #   out.size, err.size       how much of them there is
 #   closed                   the end of its input came
 #   in.pipe, out.pipe, err.pipe
@@ -1638,9 +1642,9 @@ stop_job() {  # the job stopped on $host, if it was begun, as this command ends 
 #   waiting                  not empty: the one that sends it here waits for
 #                            that line
 # One command stays connected to it and carries both ways (stream_script). A
-# lost one is started again, by what each side has: a piece not known to have
-# come is sent again under its number, and the output is asked for from the byte
-# where it stopped.
+# lost one is started again, by what each side has: the pieces go on after the
+# last that came whole, and the output is asked for from the byte where it
+# stopped.
 #
 # A message is soon there and back only if few processes are started for it: on
 # a busy computer each takes 20 ms. Hence the shells' own `read' and `echo'
@@ -1665,8 +1669,10 @@ feed() {
   number=1
   while :; do
     until [ -e "$dir/in/$number.whole" ]; do read -r _ <&3; done
-    [ -s "$dir/in/$number" ] && cat "$dir/in/$number" || exit 0
-    : >"$dir/in/$number"
+    read -r by <"$dir/in/$number.by"
+    piece=$dir/in/$number.$by
+    [ -s "$piece" ] && cat "$piece" || exit 0
+    : >"$piece"
     number=$((number + 1))
   done
 }
@@ -1710,10 +1716,12 @@ EOS
   printf 'main%s\n}\n' "$(quoted "$@")"
 }
 
-# It says "RUN attached", and reads its input only from then on: until then its
-# sh may read ahead. Then, each time there's something, "RUN new OUT ERR PIECE
-# END": as more_script's, and the last piece that came. It reads the pieces: the
-# number and the size on a line, then as many bytes.
+# It says "RUN attached PIECE", the last piece that came whole before, and reads
+# its input only from then on: until then its sh may read ahead. The pieces sent
+# start after that one: one that came is emptied here, maybe as it's sent again.
+# Then, each time there's something, "RUN new OUT ERR PIECE END": as
+# more_script's, and the last piece that came. It reads the pieces: the number
+# and the size on a line, then as many bytes.
 stream_script() {
   assigned copy "$copy"
   assigned run "$run"
@@ -1746,9 +1754,12 @@ alone() {
   done
 }
 receive() {
+  # The one before may have been stopped between a piece and this line for it.
+  echo 1<>fed
   while read -r number length; do
-    # Come already, and sent again as that wasn't known here.
-    if [ -e "in/$number.whole" ]; then piece=in/again; else piece=in/$number; fi
+    # A file of this connection's own: the dd of a lost one may still wait for
+    # the rest of its piece, and write it.
+    piece=in/$number.$asked
     : >"$piece"
     size=0
     while [ "$size" -lt "$length" ]; do
@@ -1758,19 +1769,23 @@ receive() {
       count "$piece" "$had"
       [ "$size" -gt "$had" ] || break 2
     done
-    [ "$piece" != in/again ] || continue
     [ "$length" -gt 0 ] || : >closed
-    : >"$piece.whole"
+    echo "$asked" >"in/$number.by"
+    : >"in/$number.whole"
     echo 1<>fed
   done
   # The connection has ended.
   kill -KILL $$
 }
+came() {  # $piece: the last that came whole, $told or after it
+  piece=$told
+  while [ -e "in/$((piece + 1)).whole" ]; do piece=$((piece + 1)); done
+}
 lives() { case $(ps -A -o args=) in *" aw-remote-job-$run"*) ;; *) return 1 ;; esac; }
 main() {
   LC_ALL=C; export LC_ALL
   cd && cd "$copy/runs/$run" || {
-    echo "$run attached"
+    echo "$run attached 0"
     [ -z "$begun" ] || { echo "$run new 0 0 0 lost"; exit 0; }
     # Never begun, and from now on it can't be.
     cd && mkdir -p "$copy/runs" && mkdir "$copy/runs/$run"
@@ -1780,10 +1795,13 @@ main() {
   alone
   exec 3<&0 4<>wake
   echo "$asked" >heard
-  echo "$run attached"
+  told=0
+  came
+  told=$piece
+  echo "$run attached $told"
   receive <&3 >/dev/null 2>&1 &
   receiver=$!
-  told=0 end='' idle='' woken=1
+  end='' idle='' woken=1
   while :; do
     # Before the sizes: once it ended, they grow no more.
     [ ! -f status ] || read -r end <status
@@ -1791,8 +1809,7 @@ main() {
     new out "$out_at"
     out=$new
     new err "$err_at"
-    piece=$told
-    while [ -e "in/$((piece + 1)).whole" ]; do piece=$((piece + 1)); done
+    came
     if [ "$((out + new))" -gt 0 ] || [ -n "$end" ] || [ "$piece" != "$told" ]; then
       idle='' woken='' told=$piece
       echo "$run new $out $new $told $last"
@@ -1839,10 +1856,12 @@ read_input() {  # what's read here, from 6, into $tmp/in, a piece each time some
   done
 }
 
-send_input() {  # send_input NUMBER: stream_script, then the pieces from NUMBER on
-  local number=$1 size
+send_input() {  # stream_script, then the pieces after those that came there
+  local number size
   cat "$tmp/stream"
-  until [ -e "$tmp/attached" ]; do read -r _ <&5; done
+  until [ -s "$tmp/attached" ]; do read -r _ <&5; done
+  read -r number <"$tmp/attached"
+  number=$((number + 1))
   while :; do
     until [ -s "$tmp/in/$number.size" ]; do read -r _ <&5; done
     read -r size <"$tmp/in/$number.size"
@@ -1852,14 +1871,22 @@ send_input() {  # send_input NUMBER: stream_script, then the pieces from NUMBER 
   done
 }
 
+known() {  # the pieces up to $piece came there: emptied, and counted in $came
+  while [ "$came" -lt "$piece" ]; do
+    came=$((came + 1))
+    : >"$tmp/in/$came"
+  done
+}
+
 # show_stream: what comes from there shown, and in $tmp/at how far it is: the last
 # piece that came there, the bytes of the output and of the errors shown, and
 # how it ended. Status 3: it can't be written here.
 show_stream() {
-  local line="" mark word out err piece end length said size had
+  local mark="" word="" out err piece end length said size had
   # A login shell may print before.
-  until [ "$line" = "$run attached" ]; do IFS= read -r line || return 0; done
-  : >"$tmp/attached"
+  until [ "$mark $word" = "$run attached" ]; do read -r mark word piece || return 0; done
+  known
+  echo "$came" >"$tmp/attached"
   echo >&5
   [ -z "$lost" ] || note "$machine: connected again"
   while read -r mark word out err piece end && [ "$mark $word" = "$run new" ]; do
@@ -1880,10 +1907,7 @@ show_stream() {
       cat "$tmp/new-output" || return 3
     fi
     out_at=$((out_at + out)) err_at=$((err_at + err))
-    while [ "$came" -lt "$piece" ]; do
-      came=$((came + 1))
-      : >"$tmp/in/$came"
-    done
+    known
     echo "$came $out_at $err_at $end" >"$tmp/at"
     [ -z "$end" ] || return 0
   done
@@ -1905,7 +1929,7 @@ stream() {
     asks=$((asks + 1))
     stream_script >"$tmp/stream"
     rm -f "$tmp/attached"
-    send_input "$((came + 1))" >"$tmp/to" 2>/dev/null &
+    send_input >"$tmp/to" 2>/dev/null &
     sending=$!
     "${SSH[@]}" -- "$host" "exec sh -s aw-remote-stream-$run" <"$tmp/to" >"$tmp/from" 2>"$tmp/ssh" 5>&- 6<&- &
     linked=$!
