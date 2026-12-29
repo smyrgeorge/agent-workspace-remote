@@ -224,6 +224,12 @@ starts its own.
   (`agent-workspace-remote-tests`) stays, for the next run: `docker rmi agent-workspace-remote-tests` removes it.
 - Without Docker, those tests are skipped, and the summary says why. `DOCKER` names another program, such as `podman`.
 
+### The tests' Emacs
+
+`bin/agent-workspace-remote` asks an Emacs which machine to use. In the tests it asks the one that runs them, on a
+server socket of its own: `tests/agent-workspace-remote-test-emacs.el` starts it, runs the command while it answers, and
+makes the projects that list machines.
+
 ## Running tests
 
 ```sh

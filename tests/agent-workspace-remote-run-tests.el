@@ -5,16 +5,15 @@
 ;; bin/agent-workspace-remote run: the files it sends (git's, and those of
 ;; --send), the command's output and exit status, and its own failures.  On a
 ;; container that stands in for the machine: agent-workspace-remote-test-machine.el.
+;; Which machine it runs on: agent-workspace-remote-request-tests.el.
 
 ;;; Code:
 
 (require 'agent-workspace-remote-test-helper)
 (require 'agent-workspace-remote-test-machine)
+(require 'agent-workspace-remote-test-emacs)
 
 ;; ====== HELPERS ======
-
-(defconst agent-workspace-remote-test-run--command
-  (expand-file-name "bin/agent-workspace-remote" agent-workspace-remote-test-root))
 
 (defun agent-workspace-remote-test-run--git (dir &rest args)
   "Run git with ARGS in DIR."
@@ -41,27 +40,31 @@ FILES as `agent-workspace-remote-test-run--write' takes them; those that
     (agent-workspace-remote-test-run--git dir "commit" "--quiet" "--allow-empty" "-m" "First")
     dir))
 
+(defvar agent-workspace-remote-test-run--project nil
+  "The project that lists the machine buildbox, trusted, for every run.")
+
+(defun agent-workspace-remote-test-run--project ()
+  "The project that lists the machine buildbox, made by the first that asks.
+Not the folder a test sends, whose files are the test's."
+  (or agent-workspace-remote-test-run--project
+      (let ((project (agent-workspace-remote-test-project
+                      '(:buildbox (:host "buildbox" :labels ["heavy"])))))
+        (agent-workspace-remote-test-trust project "buildbox")
+        (setq agent-workspace-remote-test-run--project project))))
+
 (defun agent-workspace-remote-test-run--call (machine dir &rest args)
   "Run `agent-workspace-remote run' in DIR with ARGS, MACHINE's `ssh' in PATH.
 MACHINE nil: PATH as it is.  A plist: `:status', `:out' and `:err'."
-  (let ((default-directory dir)
-        (process-environment
-         (if machine
-             (cons (concat "PATH=" (agent-workspace-remote-test-machine-path machine)) process-environment)
-           process-environment))
-        (err (make-temp-file "err")))
-    (with-temp-buffer
-      (let ((status (apply #'call-process agent-workspace-remote-test-run--command nil (list t err) nil "run" args)))
-        (list :status status
-              :out (buffer-string)
-              :err (with-temp-buffer (insert-file-contents err) (buffer-string)))))))
+  (apply #'agent-workspace-remote-test-command
+         (and machine (agent-workspace-remote-test-machine-path machine)) dir
+         "run" "--project" (agent-workspace-remote-test-run--project) args))
 
 (defun agent-workspace-remote-test-run--there (dir options &rest command)
   "The output of COMMAND run on the shared machine on DIR's copy, with OPTIONS.
 It must end with 0."
   (let* ((machine (agent-workspace-remote-test-machine))
          (run (apply #'agent-workspace-remote-test-run--call machine dir
-                     "--host" (plist-get machine :host) (append options '("--") command))))
+                     "--on" "heavy" (append options '("--") command))))
     (should (equal (list 0 (plist-get run :err)) (list (plist-get run :status) (plist-get run :err))))
     (plist-get run :out)))
 
@@ -157,7 +160,7 @@ it ignores isn't sent through a link of its own either, which is said."
     (make-symbolic-link "private/notes" (expand-file-name "to-private" library))
     (let* ((machine (agent-workspace-remote-test-machine))
            (run (agent-workspace-remote-test-run--call
-                 machine dir "--host" "buildbox" "--send" ".deps" "--" "find" ".deps" "-name" "*private*")))
+                 machine dir "--on" "heavy" "--send" ".deps" "--" "find" ".deps" "-name" "*private*")))
       (should (equal (plist-get run :out) ""))
       (should (string-match-p "not sent, \\.deps/library/to-private: .*private/notes, which git ignores there"
                               (plist-get run :err))))))
@@ -178,7 +181,7 @@ one that leads to another file of the ignored path sends it."
     (make-symbolic-link "clone/private/key" (expand-file-name "to-file" deps))
     (make-symbolic-link "folder" (expand-file-name "same" deps))
     (let ((run (agent-workspace-remote-test-run--call
-                machine dir "--host" "buildbox" "--send" ".deps" "--" "find" ".deps" "-type" "f")))
+                machine dir "--on" "heavy" "--send" ".deps" "--" "find" ".deps" "-type" "f")))
       (should (equal (sort (split-string (plist-get run :out) "\n" t) #'string<)
                      '(".deps/clone/.gitignore" ".deps/clone/c" ".deps/folder/f" ".deps/same/f")))
       (dolist (name '("to-folder" "to-file"))
@@ -203,7 +206,7 @@ one that leads to another file of the ignored path sends it."
     (make-symbolic-link (expand-file-name ".git" library) (expand-file-name "to-git" dir))
     (make-symbolic-link (expand-file-name ".git/config" library) (expand-file-name "to-config" dir))
     (dolist (name '("to-git" "to-git/config" "to-git/refs" "to-config"))
-      (let ((run (agent-workspace-remote-test-run--call nil dir "--host" "buildbox" "--send" name "--" "true")))
+      (let ((run (agent-workspace-remote-test-run--call nil dir "--on" "heavy" "--send" name "--" "true")))
         (should (equal (list name 125) (list name (plist-get run :status))))
         (should (string-match-p (concat "--send " name ": it leads to .*, and a \\.git is never sent")
                                 (plist-get run :err)))))))
@@ -231,7 +234,7 @@ the files git lists, which takes the tracked ones for deleted."
         (set-file-modes folder mode)
         (let ((run (unwind-protect
                        (apply #'agent-workspace-remote-test-run--call nil dir
-                              "--host" "buildbox" (append options '("--" "true")))
+                              "--on" "heavy" (append options '("--" "true")))
                      (set-file-modes folder #o700))))
           (should (equal (list name mode 125) (list name mode (plist-get run :status))))
           (should (string-match-p "can't be read" (plist-get run :err)))
@@ -277,12 +280,12 @@ the files git lists, which takes the tracked ones for deleted."
         (machine (agent-workspace-remote-test-machine)))
     (dolist (status '(0 1 7 125 255))
       (should (equal (agent-workspace-remote-test-run--call
-                      machine dir "--host" "buildbox" "--"
+                      machine dir "--on" "heavy" "--"
                       "sh" "-c" (format "echo out; echo err >&2; exit %d" status))
                      (list :status status :out "out\n" :err "err\n"))))
     ;; No such command: the shell's own status for it.
     (should (equal (plist-get (agent-workspace-remote-test-run--call
-                               machine dir "--host" "buildbox" "--" "no-such-command")
+                               machine dir "--on" "heavy" "--" "no-such-command")
                               :status)
                    127))))
 
@@ -293,7 +296,7 @@ the files git lists, which takes the tracked ones for deleted."
 Its command runs neither there nor here."
   (let* ((ran (expand-file-name "ran" dir))
          (run (agent-workspace-remote-test-run--call
-               machine dir "--host" "buildbox" "--" "sh" "-c" "echo ran; touch \"$1\"" "sh" ran)))
+               machine dir "--on" "heavy" "--" "sh" "-c" "echo ran; touch \"$1\"" "sh" ran)))
     (should (equal (plist-get run :status) 125))
     (should (equal (plist-get run :out) ""))
     (should (string-match-p why (plist-get run :err)))
@@ -306,7 +309,7 @@ Its command runs neither there nor here."
     (unwind-protect
         (progn
           (should (equal (plist-get (agent-workspace-remote-test-run--call
-                                     machine dir "--host" "buildbox" "--" "cat" "a")
+                                     machine dir "--on" "heavy" "--" "cat" "a")
                                     :out)
                          "a"))
           (agent-workspace-remote-test-machine-stop machine)
@@ -357,14 +360,16 @@ sooner, may not have sent it yet."
          (machine (agent-workspace-remote-test-machine))
          (default-directory dir)
          (process-environment
-          (cons (concat "PATH=" (agent-workspace-remote-test-machine-path machine)) process-environment))
+          (agent-workspace-remote-test-environment (agent-workspace-remote-test-machine-path machine)))
+         (project (agent-workspace-remote-test-run--project))
          (err (make-temp-file "err"))
          (deadline (+ (float-time) 60)))
     (with-temp-buffer
       (let ((process (make-process
                       :name "run" :buffer (current-buffer) :connection-type 'pipe :sentinel #'ignore
                       :command (list "sh" "-c" "exec \"$@\" 2>\"$0\"" err
-                                     agent-workspace-remote-test-run--command "run" "--host" "buildbox" "--"
+                                     agent-workspace-remote-test-command "run" "--on" "heavy"
+                                     "--project" project "--"
                                      "sh" "-c" "echo started; sleep 30"))))
         (unwind-protect
             (progn
@@ -387,24 +392,26 @@ sooner, may not have sent it yet."
   (let ((dir (agent-workspace-remote-test-run--repository "project" "a" "a")))
     (pcase-dolist (`(,why . ,args)
                    '(("on which machine" "--" "true")
-                     ("which command" "--host" "buildbox")
-                     ("which command" "--host" "buildbox" "--")
-                     ("give it a value" "--host")
-                     ("unknown argument \"--hots\"" "--hots" "buildbox")
-                     ("a name ssh knows" "--host" "-oProxyCommand=x" "--" "true")
-                     ("a name ssh knows" "--host" "buildbox:x" "--" "true")
-                     ("no such folder" "--host" "buildbox" "--folder" "nowhere" "--" "true")
-                     ("isn't in a git checkout" "--host" "buildbox" "--folder" "/" "--" "true")
-                     ("no such file or folder" "--host" "buildbox" "--send" "nowhere" "--" "true")
-                     ("\\.git is never sent" "--host" "buildbox" "--send" ".git" "--" "true")
-                     ("by its path from there" "--host" "buildbox" "--send" "." "--" "true")
-                     ("by its path from there" "--host" "buildbox" "--send" "/etc" "--" "true")
-                     ("by its path from there" "--host" "buildbox" "--send" "a/../../x" "--" "true")))
+                     ("which command" "--on" "heavy")
+                     ("which command" "--on" "heavy" "--")
+                     ("give it a value" "--on")
+                     ("unknown argument \"--no\"" "--no" "heavy")
+                     ("unknown argument \"--host\"" "--host" "buildbox" "--" "true")
+                     ("a label is of letters" "--on" "-oProxyCommand=x" "--" "true")
+                     ("a label is of letters" "--on" "a b" "--" "true")
+                     ("--project nowhere: no such folder" "--on" "heavy" "--project" "nowhere" "--" "true")
+                     ("no such folder" "--on" "heavy" "--folder" "nowhere" "--" "true")
+                     ("isn't in a git checkout" "--on" "heavy" "--folder" "/" "--" "true")
+                     ("no such file or folder" "--on" "heavy" "--send" "nowhere" "--" "true")
+                     ("\\.git is never sent" "--on" "heavy" "--send" ".git" "--" "true")
+                     ("by its path from there" "--on" "heavy" "--send" "." "--" "true")
+                     ("by its path from there" "--on" "heavy" "--send" "/etc" "--" "true")
+                     ("by its path from there" "--on" "heavy" "--send" "a/../../x" "--" "true")))
       (let ((run (apply #'agent-workspace-remote-test-run--call nil dir args)))
         (should (equal (cons args 125) (cons args (plist-get run :status))))
         (should (string-match-p why (plist-get run :err)))))
     (write-region "x" nil (expand-file-name "two\nlines" dir) nil 'silent)
-    (let ((run (agent-workspace-remote-test-run--call nil dir "--host" "buildbox" "--" "true")))
+    (let ((run (agent-workspace-remote-test-run--call nil dir "--on" "heavy" "--" "true")))
       (should (equal (plist-get run :status) 125))
       (should (string-match-p "a file's name has a newline" (plist-get run :err))))))
 

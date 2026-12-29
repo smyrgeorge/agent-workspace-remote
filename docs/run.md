@@ -2,18 +2,22 @@
 
 ```sh
 cd ~/projects/app
-agent-workspace-remote run --host buildbox -- make test
+agent-workspace-remote run --on heavy -- make test
 ```
 
-It sends the folder to the machine over SSH, runs the command in that copy, shows its output as it comes, and ends with
-the command's exit status. The command is `bin/agent-workspace-remote`, in the package's folder.
+It sends the folder over SSH to the first of [the project's machines](machines.md) that has the label `heavy`, runs the
+command in that copy, shows its output as it comes, and ends with the command's exit status. The command is
+`bin/agent-workspace-remote`, in the package's folder.
 
 | Option | What it does |
 |---|---|
-| `--host HOST` | The machine, as `ssh HOST` takes it: an alias of your `~/.ssh/config`, or `user@name`. |
+| `--on LABEL` | The label the machine must have ([which one it gets](machines.md#which-machine-a-job-gets)). Required. |
 | `--folder DIR` | The folder to send. Default: the current one. |
 | `--send PATH` | An ignored file or folder to send too, by its path in the folder. Repeatable. |
+| `--project DIR` | The project whose machines count. Default: the one the folder sent belongs to. |
 
+- **Your Emacs runs,** with its server (`M-x server-start`) and Agent workspace remote loaded: it reads the project's
+  list, and asks you [whether you trust the machine](machines.md#trusting-a-machine).
 - **What it needs:** `git`, `rsync` and `ssh` here, `sh` and `rsync` on the machine. You connect to it with a key, as it
   never asks for a password.
 - **The command** is run as it is, by no shell, and reads no input. For a pipe or a variable:
@@ -31,7 +35,7 @@ The folder is in a git checkout. The copy has the files that git lists there, as
 - Not what git ignores, as it can hold secrets. `--send` names what a job needs of it:
 
 ```sh
-agent-workspace-remote run --host buildbox --send .deps -- make test
+agent-workspace-remote run --on heavy --send .deps -- make test
 ```
 
 Links in what `--send` names are sent as the files they lead to. Where one leads to a git checkout, only the files git
@@ -49,7 +53,7 @@ The copy stays on the machine, in `~/.cache/agent-workspace-remote/`, and the sa
 
 | Status | Meaning |
 |---|---|
-| 125 | It failed itself: a wrong use, the machine not reached, the files not sent, or the connection lost. It says which. |
+| 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, one you refused, the files not sent, or the connection lost. It says which. |
 | Any other | The command's own. |
 
 A command that ends with 125 itself is passed on too: without a message from `agent-workspace-remote`, it's the

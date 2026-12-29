@@ -51,8 +51,9 @@ key, its SSH configuration and its `ssh').")
     (message "Skipped: no Docker here, and the tests' machine is a container")
     (ert-skip "No Docker here: the tests' machine is a container")))
 
-(defun agent-workspace-remote-test-machine-start ()
-  "A new machine, once it answers over SSH.  Skips the test without Docker."
+(defun agent-workspace-remote-test-machine-start (&optional host)
+  "A new machine, once it answers over SSH.  Skips the test without Docker.
+HOST: its name for ssh, \"buildbox\" without."
   (agent-workspace-remote-test-machine--skip-without-docker)
   (agent-workspace-remote-test-machine-docker
    "build" "--quiet" "--tag" agent-workspace-remote-test-machine--image
@@ -62,7 +63,8 @@ key, its SSH configuration and its `ssh').")
          (key (expand-file-name "key" dir))
          (config (expand-file-name "config" dir))
          (ssh (expand-file-name "bin/ssh" dir))
-         (machine (list :host "buildbox" :dir dir)))
+         (host (or host "buildbox"))
+         (machine (list :host host :dir dir)))
     (push machine agent-workspace-remote-test-machine--all)
     (agent-workspace-remote-test-machine-call "ssh-keygen" "-q" "-t" "ed25519" "-N" "" "-f" key)
     (setq machine
@@ -74,7 +76,7 @@ key, its SSH configuration and its `ssh').")
                                                   (string-trim (buffer-string))))
                       agent-workspace-remote-test-machine--image)))
     (with-temp-file config
-      (insert "Host buildbox\n"
+      (insert "Host " host "\n"
               "  HostName 127.0.0.1\n"
               "  Port " (car (last (split-string (agent-workspace-remote-test-machine-docker
                                                   "port" (plist-get machine :id) "22")
@@ -93,7 +95,7 @@ key, its SSH configuration and its `ssh').")
               " -F " (shell-quote-argument config) " \"$@\"\n"))
     (set-file-modes ssh #o755)
     (let ((tries 0))
-      (while (not (eql 0 (call-process ssh nil nil nil "-o" "ConnectTimeout=5" "buildbox" "true")))
+      (while (not (eql 0 (call-process ssh nil nil nil "-o" "ConnectTimeout=5" host "true")))
         (when (> (setq tries (1+ tries)) 100)
           (error "The machine doesn't answer over SSH: %s"
                  (agent-workspace-remote-test-machine-docker "logs" (plist-get machine :id))))

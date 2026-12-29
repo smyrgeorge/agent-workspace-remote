@@ -14,15 +14,16 @@ works the same without it.
 ## Status
 
 It's being built. **What works now:** a shell command that runs a command on another machine, on a synced copy of a
-folder ([Running a command on another machine](docs/run.md)):
+folder ([Running a command on another machine](docs/run.md)). The project lists its machines, a job names a label, and
+you're asked before a machine is first used ([A project's machines](docs/machines.md)):
 
 ```sh
-bin/agent-workspace-remote run --host buildbox -- make test
+bin/agent-workspace-remote run --on heavy -- make test
 ```
 
 **Planned,** in this order:
 
-1. A project's list of machines, each trusted by you before its first use, and a check of what a machine lacks.
+1. A check of what a machine lacks.
 2. Jobs that survive a dropped connection, and stop on the machine when you cancel them.
 3. A crew's flows running their steps on a machine.
 4. Agents working on a machine.
@@ -32,7 +33,8 @@ bin/agent-workspace-remote run --host buildbox -- make test
 - Emacs 29.1 or later.
 - [Agent workspace](https://github.com/smyrgeorge/agent-workspace) and [Agent UI](https://github.com/smyrgeorge/agent-ui),
   not on MELPA yet: install them from GitHub first.
-- For the command: bash, `git`, `rsync` and `ssh` here, `sh` and `rsync` on the machine.
+- For the command: your Emacs with its server running (`M-x server-start`), bash, `git`, `rsync` and `ssh` here, `sh`
+  and `rsync` on the machine.
 
 ## Install
 
@@ -76,11 +78,13 @@ Agent workspace and Agent UI need recipes of their own: see [Agent workspace's i
 (require 'agent-workspace-remote)
 ```
 
-There's nothing to set up in Emacs yet. The command, `bin/agent-workspace-remote`, works without it.
+The command, `bin/agent-workspace-remote`, asks this Emacs which machine to use: [list the project's
+machines](docs/machines.md), then trust each with `M-x agent-workspace-remote-trust`.
 
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
+- [A project's machines](docs/machines.md)
 - [Running a command on another machine](docs/run.md)
 
 ## Development

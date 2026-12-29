@@ -32,9 +32,13 @@
 ;; public interface (github.com/smyrgeorge/agent-workspace).
 ;;
 ;; Being built: for now there's a shell command, bin/agent-workspace-remote,
-;; which runs a command on another machine, on a copy of a folder.  This
-;; file holds only the package's customization group, and loading it changes
-;; nothing.
+;; which runs a command on a machine that the project lists in its crew.json
+;; and that you trust, on a copy of a folder.  It asks this Emacs which one.
+;; Loading this file changes nothing; the rest is loaded as it's first used:
+;;
+;;   agent-workspace-remote-machines.el  the machines a project lists
+;;   agent-workspace-remote-trust.el     those you trust, and asking you
+;;   agent-workspace-remote-request.el   the shell command's questions
 ;;
 ;; Its documentation: docs/ (github.com/smyrgeorge/agent-workspace-remote).
 
@@ -46,6 +50,9 @@
   "Remote machines for a crew of coding agents, over SSH."
   :group 'agent-workspace
   :prefix "agent-workspace-remote-")
+
+(autoload 'agent-workspace-remote-request "agent-workspace-remote-request")
+(autoload 'agent-workspace-remote-trust "agent-workspace-remote-trust" nil t)
 
 (provide 'agent-workspace-remote)
 
