@@ -15,25 +15,6 @@
 
 ;; ====== HELPERS ======
 
-(defun agent-workspace-remote-test-request--ssh (&rest machines)
-  "An `ssh' that notes each connection and reaches MACHINES, the tests'.
-Any other host can't be reached.  A plist: `:path', a PATH with it first,
-and `:log', the file with a host a line."
-  (let* ((dir (file-name-as-directory (make-temp-file (expand-file-name "ssh-" agent-workspace-remote-test-tmp) t)))
-         (ssh (expand-file-name "ssh" dir))
-         (log (expand-file-name "log" dir)))
-    (write-region "" nil log nil 'silent)
-    (with-temp-file ssh
-      (insert "#!/bin/sh\n"
-              "for arg; do case $arg in host-*) echo \"$arg\" >>" (shell-quote-argument log) "\ncase $arg in\n"
-              (mapconcat (lambda (machine)
-                           (format "%s) exec %s \"$@\" ;;\n" (plist-get machine :host)
-                                   (shell-quote-argument (expand-file-name "bin/ssh" (plist-get machine :dir)))))
-                         machines "")
-              "esac; exit 255 ;; esac; done\nexit 255\n"))
-    (set-file-modes ssh #o755)
-    (list :path (concat dir path-separator (getenv "PATH")) :log log)))
-
 (defun agent-workspace-remote-test-request--connected (ssh)
   "The hosts that SSH connected to, each once, in order."
   (seq-uniq (with-temp-buffer
@@ -69,7 +50,7 @@ and `:log', the file with a host a line."
         two)
     (unwind-protect
         (let* ((two (setq two (agent-workspace-remote-test-machine-start "host-two")))
-               (ssh (agent-workspace-remote-test-request--ssh one two))
+               (ssh (agent-workspace-remote-test-machine-ssh one two))
                (project (agent-workspace-remote-test-project
                          '(:light (:host "host-light" :labels ["linux"])
                            :one (:host "host-one" :labels ["linux" "heavy"])
@@ -95,7 +76,7 @@ and `:log', the file with a host a line."
   (let ((project (agent-workspace-remote-test-project
                   '(:one (:host "host-one" :labels ["heavy"]) :two (:host "host-two" :labels ["heavy" "linux"])
                     :bad (:port 1))))
-        (ssh (agent-workspace-remote-test-request--ssh)))
+        (ssh (agent-workspace-remote-test-machine-ssh)))
     (dolist (name '("one" "two")) (agent-workspace-remote-test-trust project name))
     (let ((run (agent-workspace-remote-test-request--fails
                 project ssh "has the label windows; it lists one (heavy), two (heavy, linux)" "--on" "windows")))
@@ -110,7 +91,7 @@ and `:log', the file with a host a line."
 (ert-deftest agent-workspace-remote-request/no-emacs ()
   "No Emacs's server, or one without this package: said, no editor started."
   (let ((project (agent-workspace-remote-test-project '(:one (:host "host-one" :labels ["heavy"]))))
-        (ssh (agent-workspace-remote-test-request--ssh))
+        (ssh (agent-workspace-remote-test-machine-ssh))
         (client (agent-workspace-remote-test-tmp-file "client/emacsclient")))
     (agent-workspace-remote-test-trust project "one")
     (let* ((edited (expand-file-name "edited" project))
@@ -136,7 +117,7 @@ and `:log', the file with a host a line."
   (let* ((project (agent-workspace-remote-test-project '(:one (:host "host-one" :labels ["heavy"]))))
          (worktree (file-name-as-directory (concat (directory-file-name project) "-worktree")))
          (library (agent-workspace-remote-test-project "{\"version\": 2, \"agents\": []}"))
-         (ssh (agent-workspace-remote-test-request--ssh)))
+         (ssh (agent-workspace-remote-test-machine-ssh)))
     (agent-workspace-remote-test-machine-call "git" "-C" project "worktree" "add" "--quiet" worktree)
     ;; Its own list isn't its project's.
     (agent-workspace-remote-test-list worktree '(:other (:host "host-other" :labels ["heavy"])))
@@ -155,7 +136,7 @@ and `:log', the file with a host a line."
 (ert-deftest agent-workspace-remote-request/not-trusted-and-no-crew ()
   "With no crew to ask in, it ends, naming the command that trusts it."
   (let ((project (agent-workspace-remote-test-project '(:one (:host "host-one" :labels ["heavy"]))))
-        (ssh (agent-workspace-remote-test-request--ssh)))
+        (ssh (agent-workspace-remote-test-machine-ssh)))
     (agent-workspace-remote-test-request--fails
      project ssh "one isn't trusted for .* yet, .*M-x agent-workspace-remote-trust" "--on" "heavy")
     (agent-workspace-remote-test-trust project "one")
@@ -169,7 +150,7 @@ and `:log', the file with a host a line."
 Asked again once the entry changes; refused, it ends with 125."
   (let* ((project (agent-workspace-remote-test-project
                    '(:one (:host "host-one" :labels ["linux" "heavy"]) :two (:host "host-two" :labels ["heavy"]))))
-         (ssh (agent-workspace-remote-test-request--ssh)))
+         (ssh (agent-workspace-remote-test-machine-ssh)))
     (agent-workspace-remote-test-trust project "two")
     (agent-workspace-remote-test-with-crew project
       (cl-flet ((start () (apply #'agent-workspace-remote-test-command-start (plist-get ssh :path) project
@@ -216,7 +197,7 @@ Asked again once the entry changes; refused, it ends with 125."
 (ert-deftest agent-workspace-remote-request/nobody-left-to-answer ()
   "The crew closed while a job waits: it ends, saying so."
   (let ((project (agent-workspace-remote-test-project '(:one (:host "host-one" :labels ["heavy"]))))
-        (ssh (agent-workspace-remote-test-request--ssh))
+        (ssh (agent-workspace-remote-test-machine-ssh))
         job)
     (agent-workspace-remote-test-with-crew project
       (setq job (apply #'agent-workspace-remote-test-command-start (plist-get ssh :path) project
@@ -230,7 +211,7 @@ Asked again once the entry changes; refused, it ends with 125."
 (ert-deftest agent-workspace-remote-request/the-files-as-you-answer ()
   "A file made while the job waits for your answer is sent."
   (let* ((machine (agent-workspace-remote-test-machine-start "host-one"))
-         (ssh (agent-workspace-remote-test-request--ssh machine))
+         (ssh (agent-workspace-remote-test-machine-ssh machine))
          (project (agent-workspace-remote-test-project '(:one (:host "host-one" :labels ["heavy"])))))
     (unwind-protect
         (agent-workspace-remote-test-with-crew project
@@ -249,7 +230,7 @@ Asked again once the entry changes; refused, it ends with 125."
   (let ((project (agent-workspace-remote-test-project
                   '(:one (:host "host-one" :labels ["linux" "heavy"] :max_jobs 1 :timeout_minutes 30)
                     :two (:host "host-two") :bad (:port 1))))
-        (ssh (agent-workspace-remote-test-request--ssh)))
+        (ssh (agent-workspace-remote-test-machine-ssh)))
     (agent-workspace-remote-test-trust project "one")
     (agent-workspace-remote-test-with-crew project
       (cl-flet ((machines (dir &rest args)

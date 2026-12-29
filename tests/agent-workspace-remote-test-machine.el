@@ -169,6 +169,25 @@ HOST: its name for ssh, \"buildbox\" without."
   "PATH with MACHINE's `ssh' first."
   (concat (expand-file-name "bin" (plist-get machine :dir)) path-separator (getenv "PATH")))
 
+(defun agent-workspace-remote-test-machine-ssh (&rest machines)
+  "An `ssh' that notes each connection and reaches MACHINES, their hosts host-*.
+Any other host can't be reached.  A plist: `:path', a PATH with it first,
+and `:log', the file with a host a line."
+  (let* ((dir (file-name-as-directory (make-temp-file (expand-file-name "ssh-" agent-workspace-remote-test-tmp) t)))
+         (ssh (expand-file-name "ssh" dir))
+         (log (expand-file-name "log" dir)))
+    (write-region "" nil log nil 'silent)
+    (with-temp-file ssh
+      (insert "#!/bin/sh\n"
+              "for arg; do case $arg in host-*) echo \"$arg\" >>" (shell-quote-argument log) "\ncase $arg in\n"
+              (mapconcat (lambda (machine)
+                           (format "%s) exec %s \"$@\" ;;\n" (plist-get machine :host)
+                                   (shell-quote-argument (expand-file-name "bin/ssh" (plist-get machine :dir)))))
+                         machines "")
+              "esac; exit 255 ;; esac; done\nexit 255\n"))
+    (set-file-modes ssh #o755)
+    (list :path (concat dir path-separator (getenv "PATH")) :log log)))
+
 (defmacro agent-workspace-remote-test-with-machine (machine &rest body)
   "Run BODY with MACHINE bound to a machine of its own, removed after."
   (declare (indent 1))

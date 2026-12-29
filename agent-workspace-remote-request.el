@@ -34,8 +34,13 @@
 ;;        The project's machines as JSON, those with LABEL if it isn't empty.
 ;;   machine PROJECT-DIR LABEL [TRIED...]
 ;;        The first machine with LABEL that isn't one of TRIED, trusted:
-;;        its name, its host, its `timeout_minutes' (empty: none), then each
-;;        path that the project's `send' names, a line each.
+;;        its name, its host, its `timeout_minutes' (empty: none), its
+;;        `max_jobs', then each path that the project's `send' names, a line
+;;        each.
+;;   others PROJECT-DIR LABEL TRIED...
+;;        The machines with LABEL that aren't one of TRIED, if any, a line
+;;        each: its name, its host, "trusted" or "not-trusted", its `max_jobs'
+;;        and its `timeout_minutes'.  It asks you nothing.
 ;;   check PROJECT-DIR NAME
 ;;        What to check: the commands the project needs, on a line; then its
 ;;        machines, or NAME alone if it isn't empty, a line each: its name,
@@ -50,6 +55,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
 (require 'agent-workspace-remote)
@@ -105,6 +111,18 @@ Its quotes as they are, for a terminal, not curved as `user-error' does."
             (format "%s %s %s" (plist-get machine :name) (plist-get machine :host)
                     (if (agent-workspace-remote--trusted-p project machine) "trusted" "not-trusted")))
           machines))
+
+(defun agent-workspace-remote--request-others (dir project label tried)
+  "Answer DIR's request for PROJECT's machines with LABEL, not in TRIED."
+  (let ((machines (seq-remove (lambda (machine) (member (plist-get machine :name) tried))
+                              (agent-workspace-remote--labelled
+                               (car (agent-workspace-remote--machines project)) label))))
+    (apply #'agent-workspace-remote--write dir "reply" "ok"
+           (cl-mapcar (lambda (line machine)
+                        (format "%s %d %s" line (agent-workspace-remote--max-jobs machine)
+                                (or (plist-get machine :timeout-minutes) "")))
+                      (agent-workspace-remote--machine-lines project machines) machines))
+    t))
 
 (defun agent-workspace-remote--request-copies (dir project label)
   "Answer DIR's request for PROJECT's machines with LABEL, to list copies on."
@@ -173,7 +191,8 @@ already."
       (agent-workspace-remote--request-fail "%s" (agent-workspace-remote--no-machine project machines label tried)))
      ((agent-workspace-remote--trusted-p project machine)
       (apply #'agent-workspace-remote--write dir "reply" "ok" name (plist-get machine :host)
-             (format "%s" (or (plist-get machine :timeout-minutes) "")) send)
+             (format "%s" (or (plist-get machine :timeout-minutes) ""))
+             (number-to-string (agent-workspace-remote--max-jobs machine)) send)
       t)
      ((not (member project (agent-workspace-crews)))
       (agent-workspace-remote--request-fail
@@ -222,6 +241,7 @@ you've answered a question."
           (agent-workspace-remote--write dir "reply" "ok" (agent-workspace-remote--request-machines project label))
           t)
          ("machine" (agent-workspace-remote--request-machine dir project label tried))
+         ("others" (agent-workspace-remote--request-others dir project label tried))
          ("check" (agent-workspace-remote--request-check dir project label))
          ("copies" (agent-workspace-remote--request-copies dir project label))
          (_ (agent-workspace-remote--request-fail

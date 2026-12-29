@@ -52,7 +52,7 @@
 Its files come back.  One whose command here was killed is stopped too."
   (agent-workspace-remote-test-with-machine machine
     (let* ((project (agent-workspace-remote-test-project
-                     '(:buildbox (:host "buildbox" :labels ["heavy"] :timeout_minutes 1))))
+                     '(:buildbox (:host "buildbox" :labels ["heavy"] :max_jobs 2 :timeout_minutes 1))))
            (path (agent-workspace-remote-test-machine-path machine)))
       (agent-workspace-remote-test-trust project "buildbox")
       (cl-flet ((start (seconds)

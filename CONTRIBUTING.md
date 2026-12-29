@@ -222,6 +222,7 @@ starts its own.
 - Its port is open on `127.0.0.1` only. Each has a key and an SSH configuration of its own, in the run's temp folder.
 - The commands' SSH connections have their sockets in the test Emacs's own folder in `/tmp`, and are closed as it exits.
 - The checkouts that a test sends, and the runs on them, are in `tests/agent-workspace-remote-test-run.el`.
+- The project they run for takes many jobs at once: a test of `max_jobs` lists its machines in one of its own.
 - Jobs of several processes, which of them are left, and a machine whose network is cut are in
   `tests/agent-workspace-remote-test-jobs.el`.
 - The container, the key and the configuration go as the tests end, passed or failed. The image

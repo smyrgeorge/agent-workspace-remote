@@ -44,7 +44,8 @@ FILES as `agent-workspace-remote-test-run--write' takes them; those that
 Not the folder a test sends, whose files are the test's."
   (or agent-workspace-remote-test-run--project
       (let ((project (agent-workspace-remote-test-project
-                      '(:buildbox (:host "buildbox" :labels ["heavy"])))))
+                      ;; Many: the tests of the places have projects of their own.
+                      '(:buildbox (:host "buildbox" :labels ["heavy"] :max_jobs 50)))))
         (agent-workspace-remote-test-trust project "buildbox")
         (setq agent-workspace-remote-test-run--project project))))
 

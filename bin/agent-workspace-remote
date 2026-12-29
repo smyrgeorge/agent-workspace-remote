@@ -11,8 +11,12 @@
 #                                with COMMAND's exit status. The files sent
 #                                are those git lists: tracked, or new and not
 #                                ignored, as they are now, uncommitted changes
-#                                too. A machine not reached: the next one with
-#                                LABEL.
+#                                too. A machine not reached, or that has its
+#                                "max_jobs" running (1 without): the next one
+#                                with LABEL. All of them full: the first place
+#                                that gets free on one is waited for, in the
+#                                order the jobs came, and who has the places
+#                                is said.
 #                                The machines are those the project lists in
 #                                its crew.json (docs/machines.md). The user
 #                                is asked in Emacs before one is first used,
@@ -48,6 +52,9 @@
 #   agent-workspace-remote machines --copies [--on LABEL] [--project DIR]
 #                                The copies on each machine you trust, their
 #                                size and the folder each is of, as text.
+#   agent-workspace-remote machines --jobs [--on LABEL] [--project DIR]
+#                                The jobs that run and wait on each machine you
+#                                trust, whoever's they are, as text.
 #   agent-workspace-remote check [MACHINE] [--project DIR]
 #                                MACHINE, or each of the project's: whether
 #                                it's reached, its system, processors and
@@ -64,7 +71,7 @@
 # back though COMMAND ended with 0, the connection lost for good), said on
 # stderr. COMMAND never runs here instead.
 # check's: 0 nothing is missing, 1 something is, 125 a machine wasn't checked.
-# machines --copies: 125 when a machine's couldn't be listed.
+# machines --copies, --jobs: 125 when a machine's couldn't be listed.
 #
 # The connection to a machine is shared by all these commands, and closes
 # once unused for 5 minutes.
@@ -415,7 +422,7 @@ interrupted() {  # a second signal doesn't wait for the machine
 }
 
 machines() {
-  local usage='agent-workspace-remote machines [--on LABEL] [--copies] [--project DIR]' label="" project="" copies=""
+  local usage='agent-workspace-remote machines [--on LABEL] [--copies|--jobs] [--project DIR]' label="" project="" list=""
   while [ $# -gt 0 ]; do
     case $1 in --on=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -423,19 +430,28 @@ machines() {
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
         case $1 in --on) label_is "$2" ;; --project) project_is "$2" ;; esac
         shift 2 ;;
-      --copies) copies=1; shift ;;
+      --copies|--jobs)
+        [ -z "$list" ] || [ "$list" = "$1" ] || fail "machines: $list or $1, one at a time; $usage"
+        list=$1
+        shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "machines: unknown argument \"$1\"; $usage" ;;
     esac
   done
   [ -n "$project" ] || project_is .
   new_tmp
-  if [ -n "$copies" ]; then
+  if [ -n "$list" ]; then
     share_connection
     ask copies "$project" "$label"
     run=${tmp##*.}
-    copies_script >"$tmp/copies"
-    each_machine copies_on "not listed" 2
+    case $list in
+      --copies)
+        copies_script >"$tmp/copies"
+        each_machine copies_on "not listed" 2 ;;
+      --jobs)
+        jobs_script >"$tmp/jobs"
+        each_machine jobs_on "not listed" 2 ;;
+    esac
   else
     ask machines "$project" "$label"
     tail -n +2 "$asked/reply"
@@ -503,6 +519,9 @@ connect() {
   [ $? -ne 255 ]
 }
 
+# What ssh says when another job opened the shared connection first: that's fine.
+mux_noise='^ControlSocket .* already exists, disabling multiplexing'
+
 quoted() {  # quoted ARG...: ARGs as words for sh
   local arg q="'\\''"
   for arg in "$@"; do
@@ -529,6 +548,8 @@ on_host() { "${SSH[@]}" -- "$host" "exec sh -s ${2:-}" <"$1"; }
 #   sent                             the names the last job sent
 #   runs/RUN/                        a job's output, and how it ended, until
 #                                    it's all here (job_script)
+# and jobs/, a ticket for each job that has a place on the machine or waits
+# for one, of whatever project and computer.
 root=.cache/agent-workspace-remote
 
 copy_name() {  # copy_name FOLDER: the name of its copy, the same each time
@@ -582,6 +603,9 @@ EOS
 # those whose job still lives. So a dead job's ticket is passed over by all,
 # with no lock to break. While a job looks for its number its file is
 # jobs/choosing.RUN, which the others wait for: they'd miss a lower number.
+# The machine's places go by tickets too (lock_script). A ticket's lines: the
+# job, the name of its copy, its computer, its folder, and "running" once it
+# has its place.
 tickets_script() {
   cat <<'EOS'
 # The job of the ticket $1 lives: its command runs, or its connection does
@@ -598,7 +622,7 @@ processes() {
   ps=$(ps -A -o args=)
   case $ps in *" aw-remote-lock-$run"*) ;; *) say "ps doesn't show the processes there" ;; esac
 }
-# A ticket for the copy $1. Status 1: the copy is gone, or can't be written.
+# A ticket in $1/jobs. Status 1: $1 is gone, or can't be written.
 enter() {
   jobs=$1/jobs number=0
   [ ! -L "$jobs" ] || return 1
@@ -612,18 +636,19 @@ enter() {
   ticket=$jobs/$number.$run
   mv "$jobs/choosing.$run" "$ticket" 2>/dev/null
 }
-# $before: the ticket of the job that has the copy, empty when it's ours.
-# Those still choosing are looked at first: one that isn't by then has its
-# number, or will find ours.
-look() {
-  before='' lowest=$number lowest_id=$run
+# $earlier: the tickets of living jobs that come before ours, a line each, its
+# number and its file, the first one first. $choosing: one that still chooses.
+# Those are looked at first: one that isn't by then has its number, or will
+# find ours.
+queue() {
+  choosing='' earlier=''
   set -- "$jobs"/choosing.*
   processes
   for file; do
     [ -e "$file" ] || continue
-    if alive "$file"; then before=$file; else rm -f "$file"; fi
+    if alive "$file"; then choosing=$file; else rm -f "$file"; fi
   done
-  [ -z "$before" ] || return 0
+  [ -z "$choosing" ] || return 0
   set -- "$jobs"/[0-9]*.*
   processes
   for file; do
@@ -633,22 +658,50 @@ look() {
     [ "$id" != "$run" ] && [ -e "$file" ] || continue
     if ! alive "$file"; then
       rm -f "$file"
-    elif [ "$at" -lt "$lowest" ] || { [ "$at" -eq "$lowest" ] && expr "x$id" '<' "x$lowest_id" >/dev/null; }; then
+    elif [ "$at" -lt "$number" ] || { [ "$at" -eq "$number" ] && expr "x$id" '<' "x$run" >/dev/null; }; then
       # Two that chose at once may have the same number.
-      before=$file lowest=$at lowest_id=$id
+      earlier="$earlier$at $file
+"
     fi
   done
+  earlier=$(printf '%s' "$earlier" | sort -k1,1n -k2)
+}
+# $before: the ticket of the job that has the copy, empty when it's ours.
+look() {
+  queue
+  before=${earlier%%
+*}
+  before=${choosing:-${before#* }}
+}
+# The ticket $1 read. Status 1: it's gone.
+ticket_read() {
+  what='' of='' computer_of='' folder_of='' state=''
+  { IFS= read -r what; IFS= read -r of; IFS= read -r computer_of; IFS= read -r folder_of; read -r state; } 2>/dev/null <"$1"
+  [ -n "$what" ]
 }
 EOS
 }
 
-# The copy's folder made, or known by its marker as made here before; the
-# copy waited for, and kept until this script's input ends.
+# A place on the machine waited for, then the copy's folder made, or known by
+# its marker as made here before, and the copy waited for. Both are kept until
+# this script's input ends. It does a step for each line that it reads, so one
+# whose command is gone, or not heard, doesn't keep its turn. It says:
+#   RUN wait WHY                   each time WHY changes
+#   RUN free                       it has a place, and the copy once it reads
+#                                  "take": the job may have got one elsewhere
+#   RUN ready TICKET PLACE QUEUED  it has the copy; QUEUED if it waited
+#
+# A place is free for a job when those before it are of fewer folders than its
+# project's max_jobs, none is of its own folder, and all have their place: one
+# whose project allows more doesn't pass one that waits. Jobs of one folder
+# can't run at once, so they count as one, the first: the others wait without
+# keeping a place empty, or anyone waiting.
 lock_script() {
   start_script
   assigned computer "$(uname -n)"
   assigned folder "$folder"
   assigned job "$job"
+  assigned limit "$limit"
   tickets_script
   cat <<'EOS'
 made() {
@@ -664,113 +717,295 @@ made() {
     new=$copy/${new##*/}
     [ ! -d "$new" ] || { rm -f "$new/made-by-agent-workspace-remote" && rmdir "$new/files" "$new"; }
   fi
-  [ ! -L "$copy/jobs" ] || say "~/$copy/jobs is a link, and nothing is deleted through one: remove it"
-  [ -d "$copy/jobs" ] || mkdir "$copy/jobs" 2>/dev/null || [ -d "$copy/jobs" ]
+  tickets_in "$copy"
+}
+tickets_in() {  # $1/jobs is there, for you alone: a command may name a secret
+  [ ! -L "$1/jobs" ] || say "~/$1/jobs is a link, and nothing is deleted through one: remove it"
+  [ -d "$1/jobs" ] || (umask 077; mkdir -p "$1/jobs") 2>/dev/null || [ -d "$1/jobs" ]
+}
+# Our ticket in $1/jobs, touched. It may be gone while we wait, when the copy
+# was removed or we weren't heard: a new one then. Status 1: none yet.
+queued_in() {
+  if [ -n "$ticket" ] && [ -e "$ticket" ]; then
+    touch -c "$ticket"
+    return 0
+  fi
+  tries=$((tries + 1))
+  [ "$tries" -le 10 ] || say "~/$1 can't be written"
+  if [ "$1" = "$copy" ]; then made; else tickets_in "$1"; fi && enter "$1" && tries=0
+}
+waits() {  # waits WHY
+  queued=1
+  why=$(printf '%s' "$1" | tr -d '\000-\037\177')
+  [ "$why" = "$told" ] || printf '%s wait %s\n' "$run" "$why"
+  told=$why
+}
+has_place() {
+  queue
+  folders=' ' count=0 same='' run_there='' wait_there=0 first_waits=$choosing
+  while read -r _ file; do
+    [ -n "$file" ] && ticket_read "$file" || continue
+    case $folders in
+      *" $of "*) ;;
+      *)
+        folders="$folders$of " count=$((count + 1))
+        [ "$state" = running ] || first_waits=1 ;;
+    esac
+    [ "$of" != "${copy##*/}" ] || same=${same:-$what}
+    if [ "$state" = running ]; then
+      [ "$computer_of" = "$computer" ] || folder_of="$folder_of, of the computer $computer_of"
+      run_there="$run_there${run_there:+; }$what in $folder_of"
+    else
+      wait_there=$((wait_there + 1))
+    fi
+  done <<EOF
+$earlier
+EOF
+  if [ "$count" -lt "$limit" ] && [ -z "$same" ]; then
+    [ -n "$first_waits" ] || return 0
+    # It begins in a moment, or has its number, unless its project allows fewer
+    # jobs or its computer is cut off.
+    moments=$((moments + 1))
+    [ "$moments" -ge 5 ] || return 1
+  fi
+  moments=0
+  if [ "$count" -lt "$limit" ] && [ -n "$same" ]; then
+    waits "waiting for another job of this folder to end: $same"
+  else
+    case $wait_there in
+      0) ;;
+      1) run_there="$run_there${run_there:+; }1 job waits before this one" ;;
+      *) run_there="$run_there${run_there:+; }$wait_there jobs wait before this one" ;;
+    esac
+    waits "waiting for a place (max_jobs $limit): ${run_there:-another job is getting in line}"
+  fi
+  return 1
+}
+# Its command goes on without the connection, and has the copy and the place
+# till it ends.
+leave() {
+  processes
+  case $ps in *" aw-remote-job-$run"*) ;; *) rm -f "$ticket" "$place" "$root/jobs/choosing.$run" "$copy/jobs/choosing.$run" ;; esac
+  exit 0
+}
+# Each a step, status 1 when there's more to wait for.
+get_place() {
+  queued_in "$root" && has_place || return 1
+  [ -n "$offered" ] || echo "$run free"
+  offered=1
+  [ -n "$taken" ] || return 1
+  echo running >>"$ticket"
+  place=$ticket ticket='' told=''
+}
+get_copy() {
+  touch -c "$place"
+  queued_in "$copy" || return 1
+  look
+  [ -z "$before" ] || {
+    case $before in */choosing.*) ;; *) waits "waiting for another job of this folder to end: $(head -n 1 "$before" 2>/dev/null)" ;; esac
+    return 1
+  }
+  printf '%s\n%s\n' "$computer" "$folder" >"$copy/folder" || say "~/$copy can't be written"
+  # This computer's copies, for it to say which are of a folder that's gone.
+  for other in "$root"/*; do
+    ours "$other" && [ -f "$other/folder" ] || continue
+    { IFS= read -r of; IFS= read -r path; } <"$other/folder"
+    [ "$of" != "$computer" ] || printf '%s copy %s\n%s\n' "$run" "${other##*/}" "$path"
+  done
+  for other in "$root"/.gone-*; do
+    ! ours "$other" || echo "$run left"
+  done
+  echo "$run ready $ticket $place $queued"
 }
 {
 cd || say "no home folder there"
 command -v rsync >/dev/null || say "no rsync there: install it first"
 command -v ps >/dev/null || say "no ps there: install it first"
 [ ! -L "$root" ] || say "~/$root is a link: make it a folder"
-queued='' told='' tries=0
-while :; do
-  # Gone while we wait, when it was removed: begun again.
-  while [ -z "$ticket" ] || [ ! -e "$ticket" ]; do
-    tries=$((tries + 1))
-    [ "$tries" -le 10 ] || say "~/$copy can't be written"
-    [ "$tries" -eq 1 ] || sleep 1
-    made && enter "$copy"
-  done
-  touch -c "$ticket"
-  look
-  [ -n "$before" ] || break
-  queued=1
-  case $before in
-    "$told"|*/choosing.*) ;;
-    *)
-      told=$before
-      printf 'agent-workspace-remote: %s\n' "$machine: waiting for another job of this folder to end: $(
-        head -n 1 "$before" 2>/dev/null | tr -d '\000-\037\177')" >&2 ;;
-  esac
-  sleep 1
-done
-printf '%s\n%s\n' "$computer" "$folder" >"$copy/folder" || say "~/$copy can't be written"
-# This computer's copies, for it to say which are of a folder that's gone.
-for other in "$root"/*; do
-  ours "$other" && [ -f "$other/folder" ] || continue
-  { IFS= read -r of; IFS= read -r path; } <"$other/folder"
-  [ "$of" != "$computer" ] || printf '%s copy %s\n%s\n' "$run" "${other##*/}" "$path"
-done
-for other in "$root"/.gone-*; do
-  ! ours "$other" || echo "$run left"
-done
-echo "$run ready $ticket $queued"
+job="$job
+${copy##*/}
+$computer
+$(printf '%s' "$folder" | tr '\n' ' ')"
+ticket='' place='' taken='' offered='' ready='' queued='' told='' tries=0 moments=0
 while read -r word; do
-  touch -c "$ticket"
-  # Killed there, not cut off: nobody comes back for how its command ended.
-  [ "$word" != gone ] || [ ! -d "$copy/runs/$run" ] || : >"$copy/runs/$run/gone"
+  if [ -n "$ready" ]; then
+    touch -c "$ticket" "$place"
+    # Killed there, not cut off: nobody comes back for how its command ended.
+    [ "$word" != gone ] || [ ! -d "$copy/runs/$run" ] || : >"$copy/runs/$run/gone"
+    continue
+  fi
+  [ "$word" != gone ] || break
+  [ "$word" != take ] || taken=1
+  [ -n "$place" ] || get_place || continue
+  get_copy && ready=1
 done
-# Its command goes on without the connection, and has the copy till it ends.
-processes
-case $ps in *" aw-remote-job-$run"*) ;; *) rm -f "$ticket" ;; esac
-exit 0
+leave
 }
 EOS
 }
 
-# lock: the copy on $host this job's, once no other has it, until release.
-# $ticket is its ticket there, $queued not empty if it had to wait. Status 255:
-# $host isn't reached; any other: it said why.
-lock() {
-  local status
-  ticket="" queued=""
-  lock_script >"$tmp/lock"
-  : >"$tmp/held"
-  rm -f "$tmp/hold"
-  mkfifo "$tmp/hold" || fail "the temp folder can't be written"
-  "${SSH[@]}" -- "$host" "exec sh -s aw-remote-lock-$run" <"$tmp/hold" >"$tmp/held" &
-  holder=$!
-  exec 9>"$tmp/hold"
-  # Ends by itself if this command is killed, and the connection with it.
-  (
-    cat "$tmp/lock" >&9
-    while kill -0 $$ 2>/dev/null && echo >&9; do sleep 5 9>&-; done
-    echo gone >&9
-  ) >/dev/null 2>&1 </dev/null &
-  beat=$!
-  while ! grep -q "^$run ready " "$tmp/held"; do
-    if ! kill -0 "$holder" 2>/dev/null; then
-      wait "$holder"
-      status=$?
-      holder=""
-      release
-      [ "$status" -ne 0 ] || status=1
-      return "$status"
-    fi
-    sleep 0.1
-  done
-  read -r _ _ ticket queued < <(grep "^$run ready " "$tmp/held")
+# This job waits in the queues of several machines at once, and has a folder
+# $tmp/queue.N for each: `hold' is its script's input there, `held' what it
+# said. By N: the machine's name, host and timeout_minutes, the process of its
+# connection (empty: over) and the one that keeps it alive, and what was said
+# of its wait.
+queues=0 names=() hosts=() times=() holders=() beats=() waits_said=()
+
+said_free() { grep -q "^$run free\$" "$tmp/queue.$1/held"; }  # said_free N: a place is ours there
+
+# over N: its connection has ended, its status in $over. Status 1: it hasn't.
+over() {
+  ! kill -0 "${holders[$1]}" 2>/dev/null || return 1
+  wait "${holders[$1]}"
+  over=$?
+  [ "$over" -ne 0 ] || over=1
+  holders[$1]=""
+  leave_queue "$1"
 }
 
-# release: the copy is another job's to take. Its connection ended before
-# this command, so that the next one doesn't find it there.
-release() {
+# join: this job in $machine's queue ($host, $minutes, $limit), as the last N.
+# It returns once it's known whether a place is free there. Status 255: $host
+# isn't reached; any other: it said why.
+join() {
+  local at=$queues dir=$tmp/queue.$queues
+  { mkdir "$dir" && mkfifo "$dir/hold" && lock_script >"$dir/lock" && : >"$dir/held"; } ||
+    fail "the temp folder can't be written"
+  queues=$((queues + 1))
+  names[at]=$machine hosts[at]=$host times[at]=$minutes waits_said[at]=""
+  "${SSH[@]}" -- "$host" "exec sh -s aw-remote-lock-$run" <"$dir/hold" >"$dir/held" &
+  holders[at]=$!
+  # Ends by itself if this command is killed, and the connection with it.
+  (
+    exec 9>"$dir/hold"
+    cat "$dir/lock" >&9
+    while kill -0 $$ 2>/dev/null && echo >&9; do
+      if [ -e "$dir/ready" ]; then sleep 5 9>&-; else sleep 1 9>&-; fi
+    done
+    echo gone >&9
+  ) >/dev/null 2>&1 </dev/null &
+  beats[at]=$!
+  until grep -q -e "^$run free\$" -e "^$run wait " "$dir/held"; do
+    ! over "$at" || return "$over"
+    sleep 0.1
+  done
+}
+
+leave_queue() {  # leave_queue N: its place there, or its turn, is another job's
   local polls=0
-  hush
-  [ -n "$beat" ] || return 0
-  kill "$beat" 2>/dev/null
-  wait "$beat" 2>/dev/null
-  beat=""
-  exec 9>&-
-  [ -n "$holder" ] || return 0
-  # Without the copy yet, it goes on waiting for it there, and ends then.
-  while [ -n "$ticket" ] && kill -0 "$holder" 2>/dev/null && [ "$polls" -lt 100 ]; do
+  [ -n "${beats[$1]}" ] || return 0
+  kill "${beats[$1]}" 2>/dev/null
+  wait "${beats[$1]}" 2>/dev/null
+  beats[$1]=""
+  [ -n "${holders[$1]}" ] || return 0
+  # It gives back what it has as its input ends.
+  while kill -0 "${holders[$1]}" 2>/dev/null && [ "$polls" -lt 100 ]; do
     sleep 0.05
     polls=$((polls + 1))
   done
-  kill "$holder" 2>/dev/null
-  wait "$holder" 2>/dev/null
-  holder=""
+  kill "${holders[$1]}" 2>/dev/null
+  wait "${holders[$1]}" 2>/dev/null
+  holders[$1]=""
+}
+
+# release: the places and the copy are another job's to take. The connections
+# ended before this command, so that the next one doesn't find it there.
+release() {
+  local at=0
+  hush
+  while [ "$at" -lt "$queues" ]; do
+    [ -z "${beats[$at]:-}" ] || kill "${beats[$at]}" 2>/dev/null
+    at=$((at + 1))
+  done
+  at=0
+  while [ "$at" -lt "$queues" ]; do
+    [ -z "${beats[$at]:-}" ] || leave_queue "$at"
+    at=$((at + 1))
+  done
+}
+
+say_wait() {  # say_wait N: what this job waits for there, when it changed
+  local why
+  why=$(sed -n "s/^$run wait //p" "$tmp/queue.$1/held" | tail -n 1 | plain_text)
+  [ -n "$why" ] && [ "$why" != "${waits_said[$1]}" ] || return 0
+  waits_said[$1]=$why
+  note "${names[$1]}: $why"
+}
+
+# join_others TRIED...: this job in the queues of the label's other machines
+# too, until one has a free place. One you don't trust yet isn't asked about:
+# a place that gets free meanwhile would wait for your answer.
+join_others() {
+  local machine host trusted limit minutes status
+  ask others "$project" "$label" "$@"
+  while read -r machine host trusted limit minutes; do
+    ! free_queue || return 0
+    if [ "$trusted" != trusted ]; then
+      note "$machine: passed over, as you don't trust it yet: M-x agent-workspace-remote-trust"
+      continue
+    fi
+    status=255
+    if connect; then
+      join
+      status=$?
+    fi
+    grep -v "$mux_noise" "$tmp/ssh" >&2
+    case $status in
+      0) ;;
+      255) note "$machine can't be reached over SSH" ;;
+      *) note "$machine can't take the job" ;;
+    esac
+  done < <(tail -n +2 "$asked/reply")
+}
+
+free_queue() {  # free_queue: $at, the first N where a place is ours
+  at=0
+  while [ "$at" -lt "$queues" ]; do
+    [ -z "${holders[$at]}" ] || ! said_free "$at" || return 0
+    at=$((at + 1))
+  done
+  return 1
+}
+
+wait_for_place() {  # wait_for_place: $at, the N of the first machine with a free place
+  local left n
+  until free_queue; do
+    left="" n=0
+    while [ "$n" -lt "$queues" ]; do
+      if [ -n "${holders[$n]}" ]; then
+        if over "$n"; then
+          note "${names[$n]}: the connection was lost while this job waited there"
+        else
+          say_wait "$n"
+          left=1
+        fi
+      fi
+      n=$((n + 1))
+    done
+    [ -n "$left" ] || fail "no machine with the label $label is left to wait for; the command didn't run"
+    pause 0.3
+  done
+}
+
+# take N: its place there, those elsewhere given back, and the copy, waited for.
+# $machine, $host and $minutes are that machine's, $ticket and $place this
+# job's tickets there, $held what's said there; $queued: it waited there.
+take() {
+  local n=0 line
+  machine=${names[$1]} host=${hosts[$1]} minutes=${times[$1]} held=$tmp/queue.$1/held
+  while [ "$n" -lt "$queues" ]; do
+    [ "$n" -eq "$1" ] || leave_queue "$n"
+    n=$((n + 1))
+  done
+  # Opened to read too: that waits for nobody, if its connection just ended.
+  echo take 1<>"$tmp/queue.$1/hold"
+  until grep -q "^$run ready " "$held"; do
+    ! over "$1" || fail "the connection to $machine was lost before the command began; it didn't run"
+    say_wait "$1"
+    sleep 0.1
+  done
+  : >"$tmp/queue.$1/ready"
+  line=$(grep "^$run ready " "$held")
+  read -r _ _ ticket place queued <<<"$line"
 }
 
 # What the last run sent and this one doesn't, deleted; the links that lead
@@ -874,6 +1109,7 @@ job_script() {  # job_script COMMAND [ARG...]
   assigned machine "$machine"
   assigned run "$run"
   assigned ticket "$ticket"
+  assigned place "$place"
   assigned limit "$((${minutes:-0} * 60))"
   assigned quiet "$quiet"
   printf '%s\n' "$NAP"
@@ -970,6 +1206,7 @@ main() {
   unset CDPATH
   cd || no "no home folder there"
   [ -e "$ticket" ] || no "another job took over the copy"
+  [ -e "$place" ] || no "another job took its place, as this one was silent for too long"
   [ ! -L "$copy/runs" ] || no "~/$copy/runs is a link, and nothing is deleted through one: remove it"
   dir=$HOME/$copy/runs/$run
   # The copy is ours: no job of theirs is left.
@@ -1075,12 +1312,15 @@ main
 EOS
 }
 
-# WORD, "stop" or "done", said to our shell there, and its end waited for.
+# WORD, "stop" or "done", said to our shell there, and its end waited for. Then
+# the copy and the place are given back, as the lock's connection may be lost.
 # Status 1: it's still there.
 end_script() {  # end_script WORD
   assigned copy "$copy"
   assigned run "$run"
   assigned word "$1"
+  assigned ticket "$ticket"
+  assigned place "$place"
   printf '%s\n' "$NAP"
   cat <<'EOS'
 {
@@ -1089,7 +1329,7 @@ cd && cd "$copy" || exit 0
 [ "$word" != stop ] || { mkdir -p runs && mkdir "runs/$run" 2>/dev/null; }
 [ ! -d "runs/$run" ] || : >"runs/$run/$word"
 tries=0
-while case $(ps -A -o args=) in *" aw-remote-job-$run"*) ;; *) exit 0 ;; esac; do
+while case $(ps -A -o args=) in *" aw-remote-job-$run"*) ;; *) rm -f ~/"$ticket" ~/"$place"; exit 0 ;; esac; do
   tries=$((tries + 1))
   [ "$tries" -lt 125 ] || exit 1
   nap
@@ -1119,7 +1359,7 @@ say_alive() {
       on_host "$tmp/alive" &
       wait $!
     done
-  ) >/dev/null 2>&1 </dev/null 9>&- &
+  ) >/dev/null 2>&1 </dev/null &
   pulse=$!
 }
 
@@ -1366,8 +1606,8 @@ remove_copies() {
   local name path names=() paths=() i=0
   while read -r _ _ name && IFS= read -r path; do
     ! gone_here "$name" "$path" || { names+=("$name"); paths+=("$path"); }
-  done < <(grep -A 1 "^$run copy [A-Za-z0-9._-]*\$" "$tmp/held" | grep -v '^--$')
-  [ "${#names[@]}" -gt 0 ] || grep -q "^$run left\$" "$tmp/held" || return 0
+  done < <(grep -A 1 "^$run copy [A-Za-z0-9._-]*\$" "$held" | grep -v '^--$')
+  [ "${#names[@]}" -gt 0 ] || grep -q "^$run left\$" "$held" || return 0
   (ticket="" && remove_script ${names[@]+"${names[@]}"}) >"$tmp/remove"
   on_host "$tmp/remove" "aw-remote-lock-$run" >"$tmp/removed"
   while [ "$i" -lt "${#names[@]}" ]; do
@@ -1431,9 +1671,55 @@ copies_on() {  # copies_on NAME: the copies there, said. Status 2: they can't be
   printf '%s' "$lines"
 }
 
+# ====== THE JOBS ======
+
+# A line each, in the order they came: RUN, "runs" or "waits", the job, its
+# computer and its folder, a tab between them. Nothing is changed.
+jobs_script() {
+  local machine="" ticket=""
+  start_script
+  tickets_script
+  cat <<'EOS'
+{
+cd && [ ! -L "$root" ] && [ ! -L "$root/jobs" ] && cd "$root/jobs" 2>/dev/null || exit 0
+set -- [0-9]*.*
+processes
+for file; do echo "$file"; done | sort -n | while IFS= read -r file; do
+  [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
+  if [ "$state" = running ]; then state=runs; else state=waits; fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$run" "$state" "$what" "${computer_of:-?}" "${folder_of:-?}"
+done
+exit 0
+}
+EOS
+}
+
+jobs_on() {  # jobs_on NAME: the jobs there, said. Status 2: they can't be listed
+  local status state what of path runs=0 waits=0 lines=""
+  visit "$1" "$tmp/jobs" "aw-remote-lock-$run"
+  status=$?
+  [ "$status" -ne 255 ] || return 2
+  if [ "$status" -ne 0 ]; then
+    printf "%s: reached, but its jobs can't be listed (exit status %s)\n" "$1" "$status"
+    plain_text <"$tmp/ssh" | sed 's/^/  /'
+    return 2
+  fi
+  while IFS=$'\t' read -r _ state what of path; do
+    if [ "$state" = runs ]; then runs=$((runs + 1)); else waits=$((waits + 1)); fi
+    [ "$of" = "$(uname -n)" ] || path="$path, of the computer $of"
+    lines=$lines$(printf '  %-5s  %s in %s' "$state" "$what" "$path")$nl
+  done < <(grep "^$run$(printf '\t')" "$tmp/found")
+  if [ "$((runs + waits))" -eq 0 ]; then
+    printf '%s: no job\n' "$1"
+  else
+    printf '%s: %s running, %s waiting\n' "$1" "$runs" "$waits"
+  fi
+  printf '%s' "$lines"
+}
+
 run() {
   local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--project DIR] -- COMMAND [ARG...]'
-  local label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" end="" tried=() i got=0
+  local label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at end="" tried=() i got=0
   while [ $# -gt 0 ]; do
     # --NAME=VALUE is --NAME VALUE.
     case $1 in --on=*|--folder=*|--send=*|--get=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
@@ -1485,28 +1771,32 @@ run() {
   # The same folder of the same computer has the same copy.
   copy=$root/$(copy_name "$folder")
   run=${tmp##*.}
-  job="$(printf '%s' "$*" | tr '\n' ' ' | plain_text | cut -c1-200) (from $(date '+%Y-%m-%d %H:%M'))"
+  job="$(printf '%s' "$*" | tr '\n\t' '  ' | plain_text | cut -c1-200) (from $(date '+%Y-%m-%d %H:%M'))"
 
   while :; do
     ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
-    { read -r _; read -r machine; read -r host; read -r minutes; } <"$asked/reply"
-    case $minutes in *[!0-9]*) fail "Emacs has another version of agent-workspace-remote loaded" ;; esac
-    tail -n +5 "$asked/reply" >"$tmp/project-send"
+    { read -r _; read -r machine; read -r host; read -r minutes; read -r limit; } <"$asked/reply"
+    case $minutes/$limit in *[!0-9/]*|*/) fail "Emacs has another version of agent-workspace-remote loaded" ;; esac
+    tail -n +6 "$asked/reply" >"$tmp/project-send"
     # Before a machine is connected to, as a file may not be one to send; and
     # as they are now, not as they were before the user answered.
     [ "${#tried[@]}" -gt 0 ] && [ -z "$waited" ] || files_to_send
     status=255
     if connect; then
-      lock
+      join
       status=$?
     fi
-    # Another job opened the shared connection at the same time: that's fine.
-    grep -v '^ControlSocket .* already exists, disabling multiplexing' "$tmp/ssh" >&2
+    grep -v "$mux_noise" "$tmp/ssh" >&2
     [ "$status" -eq 255 ] || break
     printf 'agent-workspace-remote: %s\n' "$machine can't be reached over SSH" >&2
     tried+=("$machine")
   done
   [ "$status" -eq 0 ] || fail "$machine can't take the files; the command didn't run"
+  if ! said_free "$((queues - 1))"; then
+    join_others ${tried[@]+"${tried[@]}"} "$machine"
+  fi
+  wait_for_place
+  take "$at"
   # As they are once the job before has ended.
   [ -z "$queued" ] || files_to_send
   prepare_script >"$tmp/prepare"
@@ -1577,12 +1867,12 @@ found() { sed -n "s/^$run $1 *//p" "$tmp/found"; }  # found WHAT: what check_scr
 
 line() { printf '  %-11s %s\n' "$1" "$2"; }
 
-# visit NAME SCRIPT: SCRIPT run on $host, what it said in $tmp/found. Status
-# 255: NAME isn't reached, said.
+# visit NAME SCRIPT [MARK]: SCRIPT run on $host, MARK its name in ps, what it said
+# in $tmp/found. Status 255: NAME isn't reached, said.
 visit() {
   local status=255
   if connect; then
-    on_host "$2" >"$tmp/found.raw" 2>"$tmp/ssh"
+    on_host "$2" "${3:-}" >"$tmp/found.raw" 2>"$tmp/ssh"
     status=$?
   fi
   if [ "$status" -eq 255 ]; then
@@ -1681,7 +1971,7 @@ check() {
 # Names compared and sorted as bytes.
 locale=${LC_ALL:-}
 export LC_ALL=C
-lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" holder="" beat="" pulse="" begun="" ticket="" queued="" job="" started="" told_unsent=$nl
+lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" over="" held="" pulse="" begun="" ticket="" place="" queued="" job="" started="" told_unsent=$nl
 [ $# -gt 0 ] || { usage >&2; exit 125; }
 case $1 in
   -h|--help|help) usage ;;

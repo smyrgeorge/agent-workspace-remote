@@ -21,6 +21,9 @@ you're asked before a machine is first used ([A project's machines](docs/machine
 bin/agent-workspace-remote run --on heavy -- make test
 ```
 
+A machine runs one job at a time, or as many as its `max_jobs` says, whoever's they are. The others wait for a place, in
+order ([How many jobs at once](docs/machines.md#how-many-jobs-at-once)).
+
 Each folder has a copy of its own on a machine, one job at a time in it, and `--get` brings files back from it. A job
 goes on when the connection drops, and stops on the machine when you interrupt it or it takes too long.
 
@@ -29,9 +32,8 @@ goes on when the connection drops, and stops on the machine when you interrupt i
 
 **Planned,** in this order:
 
-1. A limit on how many jobs a machine takes at once.
-2. A crew's flows running their steps on a machine.
-3. Agents working on a machine.
+1. A crew's flows running their steps on a machine.
+2. Agents working on a machine.
 
 ## Requirements
 

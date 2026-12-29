@@ -5,9 +5,10 @@ cd ~/projects/app
 agent-workspace-remote run --on heavy -- make test
 ```
 
-It sends the folder over SSH to the first of [the project's machines](machines.md) that has the label `heavy`, runs the
-command in that copy, shows its output as it comes, and ends with the command's exit status. The command is
-`bin/agent-workspace-remote`, in the package's folder.
+It sends the folder over SSH to the first of [the project's machines](machines.md) that has the label `heavy` and [a
+free place](machines.md#how-many-jobs-at-once), waiting for one if all are full. It runs the command in that copy, shows
+its output as it comes, and ends with the command's exit status. The command is `bin/agent-workspace-remote`, in the
+package's folder.
 
 | Option | What it does |
 |---|---|
@@ -70,7 +71,7 @@ and `HUP`.
 A machine's [`timeout_minutes`](machines.md#the-list) is how long a command may take there. Past it, the command is
 stopped in the same way, and the job ends with 124 and says so. The files of `--get` still come back.
 
-- **It counts from the command's start,** not while the job waits for the folder's copy or sends the files.
+- **It counts from the command's start,** not while the job waits for a place or the folder's copy, or sends the files.
 - **The machine keeps it,** so it holds without a connection too.
 - **Without `timeout_minutes`** there's no limit.
 
@@ -124,7 +125,8 @@ worktree has its own, so that agents can use one machine at once:
 - **Only what changed is sent,** and a file deleted here is deleted there. If it can't be, the command doesn't run.
 - **What a build made there stays,** so the next one is quicker.
 - **One job at a time:** a second job of the same folder waits for the first to end, and says so. It then sends the
-  files as they are by then. Jobs of other folders run meanwhile.
+  files as they are by then. Jobs of other folders run meanwhile, as many as
+  [the machine takes](machines.md#how-many-jobs-at-once).
 - **A job that died** doesn't keep the others waiting. If its command still runs on the machine, or its computer is
   asleep or cut off, they wait until that's over, 7 minutes at most.
 - **Once the folder is gone,** a worktree removed for example, the next job on that machine removes its copy. Only
@@ -137,7 +139,7 @@ worktree has its own, so that agents can use one machine at once:
 | Status | Meaning |
 |---|---|
 | 124 | The command took longer than the machine's `timeout_minutes`, and was stopped. |
-| 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, one you refused, the files not sent, those of `--get` not brought back from a command that passed, or the connection lost for more than 5 minutes. It says which. |
+| 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, none left to wait for, one you refused, the files not sent, those of `--get` not brought back from a command that passed, or the connection lost for more than 5 minutes. It says which. |
 | 130 | You interrupted it, and the command was stopped. |
 | Any other | The command's own. |
 

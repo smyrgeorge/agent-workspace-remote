@@ -38,7 +38,7 @@ for. `send` is optional too: the ignored paths that every job needs in its copy
 |---|---|
 | `host` | The machine, as `ssh HOST` takes it. Required. Use an alias of your `~/.ssh/config`, so that no address or user name is in a committed file. |
 | `labels` | What a job can ask for. Without any, no job gets the machine. |
-| `max_jobs` | How many jobs it takes at once. Checked, but not used yet. |
+| `max_jobs` | How many jobs it takes at once ([How many jobs at once](#how-many-jobs-at-once)). Without it: 1. |
 | `timeout_minutes` | How long a job's command may take there, before it's stopped ([Its time limit](run.md#its-time-limit)). Without it: no limit. |
 
 - **Two files:** `.agent-workspace/crew.json` is the project's, committed. `.agent-shell/agent-workspace/crew.json` is
@@ -50,8 +50,10 @@ for. `send` is optional too: the ignored paths that every job needs in its copy
 
 ## Which machine a job gets
 
-The first in the list that has the label. If it can't be reached over SSH, the next one with the label. If none is left,
-or none has the label, the job fails with status 125. It never runs on your computer instead.
+The first in the list that has the label and a free place. A machine that can't be reached over SSH, or that is full, is
+passed over for the next one with the label. If all that are reached are full, the job
+[waits](#how-many-jobs-at-once). If none is reached, or none has the label, the job fails with status 125. It never runs
+on your computer instead.
 
 The list is that of the project the folder sent belongs to. A worktree has its main checkout's list, whatever its own
 `crew.json` says. To send a folder of another repository, name the project:
@@ -59,6 +61,33 @@ The list is that of the project the folder sent belongs to. A worktree has its m
 ```sh
 agent-workspace-remote run --on heavy --project ~/projects/app --folder ~/projects/library -- make test
 ```
+
+## How many jobs at once
+
+A machine runs at most `max_jobs` jobs at once, 1 by default, as some test suites time what they run and fail when
+another runs beside them. The jobs of every project, crew and computer that use the machine with the same account count.
+
+When all the machines with the label are full, the job waits, and says who has the places:
+
+```
+agent-workspace-remote: buildbox: waiting for a place (max_jobs 1): make test (from 2026-12-29 10:02) in /home/me/projects/app; 1 job waits before this one
+```
+
+- **It waits on all of them,** and takes the first place that gets free on any. A machine that it can't reach, or loses
+  the connection to while it waits, isn't tried again. If none is left, it ends with 125.
+- **In order:** the jobs waiting for a machine start in the order they came.
+- **No time limit:** it waits as long as it takes, and that doesn't count in `timeout_minutes`. Ctrl-C takes it out of
+  the queue.
+- **Its place is free again** when the job ends, however it ends. One whose command still runs on the machine, its
+  connection lost or `agent-workspace-remote` killed, keeps its place until that's over. A computer asleep or cut off
+  while its job waits loses its turn after 2 minutes.
+- **Projects with different limits:** each job goes by its own project's `max_jobs`. One that allows 2 starts beside a
+  running job of a project that allows 1, but never before a job that already waits.
+- **Jobs of one folder** never run at once on a machine, whatever `max_jobs` says. One that waits for another of its
+  folder leaves the place to the next job.
+- **A machine you don't trust yet** isn't waited for, nor asked about, when the first one is full. The job says so.
+
+[`machines --jobs`](#the-jobs-on-them) lists them.
 
 ## Trusting a machine
 
@@ -125,8 +154,28 @@ It prints JSON, and connects to no machine:
  "problems": []}
 ```
 
-`max_jobs` and `timeout_minutes` are `null` when the entry doesn't say. `problems` has what's wrong in the list, a
-string each.
+`max_jobs` and `timeout_minutes` are `null` when the entry doesn't say: 1 job, and no limit. `problems` has what's wrong
+in the list, a string each.
+
+## The jobs on them
+
+```sh
+agent-workspace-remote machines --jobs
+agent-workspace-remote machines --jobs --on heavy
+```
+
+It connects to each machine you trust, and lists the jobs that run and wait there, in the order they came:
+
+```
+buildbox: 1 running, 2 waiting
+  runs   make test (from 2026-12-29 10:02) in /home/me/projects/app
+  waits  make lint (from 2026-12-29 10:05) in /home/me/projects/app-fix
+  waits  make test (from 2026-12-29 10:07) in /home/me/projects/site, of the computer laptop
+farm: no job
+```
+
+A job that waits on several machines is listed on each. It ends with 125 when a machine wasn't listed: not reached, or
+not trusted.
 
 ## The copies on them
 
