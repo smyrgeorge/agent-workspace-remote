@@ -178,7 +178,10 @@ name isn't its folder's, or one that a job has."
       (should-not (agent-workspace-remote-test-copies--there-p machine gone))
       (should (equal "" (agent-workspace-remote-test-run--on-machine machine "ls -d \"$1\"/.gone-* 2>/dev/null; :" root)))
       (dolist (copy (list unmarked "/home/builder/kept" elsewhere busy (concat root "/misnamed")))
-        (should (agent-workspace-remote-test-copies--there-p machine (concat copy "/files/a")))))))
+        (should (agent-workspace-remote-test-copies--there-p machine (concat copy "/files/a"))))
+      ;; Not left for another test's job to remove, once the minute is over.
+      (agent-workspace-remote-test-machine-exec machine "pkill" "-f" "aw-remote-lock-ABCDEFGHIJ")
+      (agent-workspace-remote-test-run--on-machine machine "rm -r \"$1\"" busy))))
 
 (ert-deftest agent-workspace-remote-copies/files-behind-a-link ()
   "A copy whose files folder is a link: 125, nothing deleted through it."
