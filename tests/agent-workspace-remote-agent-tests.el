@@ -90,6 +90,46 @@ acp.el, which kills what's here 5 seconds later."
     (should (equal "" (agent-workspace-remote-test-run--on-machine
                        machine "ls .cache/agent-workspace-remote/agents/runs")))))
 
+;; The script has the operation's own `carry' and `new', whose processes would
+;; make it too slow to meet a size half written: `dd' says that 7 bytes came.
+(defconst agent-workspace-remote-agent-tests--sizes
+  "cd \"$(mktemp -d)\" && : >out && eval \"$1\" || exit 1
+dir=. last='' seen=0 reads=0
+wake() { :; }
+dd() { echo '7 bytes copied' >&2; [ ! -e stop ]; }
+carry out &
+while [ $reads -lt 20000 ]; do
+  new out $seen
+  [ $new -ge 0 ] || { echo \"$((seen + new)) read after $seen\"; break; }
+  seen=$((seen + new)) reads=$((reads + 1))
+done
+: >stop
+wait
+[ $new -lt 0 ] || new out $seen
+read -r size _ <out.size
+[ $size -gt 700 ] || echo \"only $size written\"
+echo \"$((size - seen - new)) not read\"
+rm -r \"$PWD\"
+"
+  "What reads the size of an output while it's written over, for sh.")
+
+(ert-deftest agent-workspace-remote-agent/a-size-being-written ()
+  "How much output there is, read as it's written over: never a part of a number.
+A size too small would have the program stopped, one too big its output skipped."
+  (let ((functions (with-temp-buffer
+                     (insert-file-contents agent-workspace-remote-test-command)
+                     ;; A job's script has a `new' too, before.
+                     (re-search-forward "^agent_script() {")
+                     (mapconcat (lambda (name)
+                                  (re-search-forward (format "^%s() {\\(?:.*\n\\)+?}" name))
+                                  (match-string 0))
+                                '("carry" "new") "\n")))
+        (count "count() { size=$(($2 + ${said%% byte*})); }\n"))
+    (should (equal "0 not read"
+                   (string-trim (agent-workspace-remote-test-run--on-machine
+                                 (agent-workspace-remote-test-machine) agent-workspace-remote-agent-tests--sizes
+                                 (concat count functions)))))))
+
 (ert-deftest agent-workspace-remote-agent/killed-here ()
   "Its processes here killed outright: the machine stops the program by itself."
   (let* ((machine (agent-workspace-remote-test-machine))

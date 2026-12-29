@@ -1632,7 +1632,9 @@ stop_job() {  # the job stopped on $host, if it was begun, as this command ends 
 #   in/N.whole               N came whole, and N.by says where. Its being there
 #                            says it: a number written over could be cut off
 #                            halfway
-#   out.size, err.size       how much of them there is
+#   out.size, err.size       how much of them there is, written twice: one
+#                            read while it's written over may be cut off, and
+#                            then the two aren't the same
 #   closed                   the end of its input came
 #   in.pipe, out.pipe, err.pipe
 #                            its input and its output, carried from in/ and to
@@ -1684,7 +1686,7 @@ carry() {  # carry NAME
     said=$(dd bs=65536 count=1 2>&1 >>"$dir/$1") || break
     case $said in 0+0*) break ;; esac
     count "$dir/$1" "$size"
-    echo "$size" >"$dir/$1.size"
+    echo "$size $size" >"$dir/$1.size"
     wake
   done
   : >"$dir/$1.whole"
@@ -1732,10 +1734,15 @@ stream_script() {
   printf '%s\n' "$NAP" "$COUNT"
   cat <<'EOS'
 new() {  # new FILE FROM: $new, how many bytes to send
-  # At the end by what's there. A size being written is read as none: a line
-  # in `wake' follows.
-  size=''
-  if [ -n "$last" ]; then size=$(($(wc -c <"$1"))); elif [ -s "$1.size" ]; then read -r size <"$1.size"; fi
+  # At the end by what's there. A size that isn't there twice was being written
+  # and counts as none: a line in `wake' follows.
+  size='' again=''
+  if [ -n "$last" ]; then
+    size=$(($(wc -c <"$1")))
+  elif [ -s "$1.size" ]; then
+    read -r size again <"$1.size"
+    [ "$size" = "$again" ] || size=''
+  fi
   new=$((${size:-$2} - $2))
   if [ "$new" -gt 262144 ]; then new=262144 last=''; fi
 }
