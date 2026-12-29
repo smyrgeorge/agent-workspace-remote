@@ -36,7 +36,10 @@ each machine, and of your own computer. You read a job's output there, and cance
 A crew's flow runs a merge's suite, or a step's command, on a machine with `runs-on: heavy` in its file
 ([A crew's flows on another machine](docs/flows.md)).
 
-**Planned:** agents working on a machine.
+A program that's talked to, as a coding agent is, runs on a machine with its input and output here, through a dropped
+connection ([Running an agent on another machine](docs/agent.md)).
+
+**Planned:** a crew's agents working on a machine.
 
 ## Requirements
 
@@ -97,6 +100,7 @@ machines](docs/machines.md), then trust each with `M-x agent-workspace-remote-tr
 - [A project's machines](docs/machines.md)
 - [The machines' pane](docs/machines-pane.md)
 - [Running a command on another machine](docs/run.md)
+- [Running an agent on another machine](docs/agent.md)
 - [A crew's flows on another machine](docs/flows.md)
 
 ## Development

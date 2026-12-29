@@ -224,7 +224,8 @@ starts its own.
 - The checkouts that a test sends, and the runs on them, are in `tests/agent-workspace-remote-test-run.el`.
 - The project they run for takes many jobs at once: a test of `max_jobs` lists its machines in one of its own.
 - Jobs of several processes, which of them are left, and a machine whose network is cut are in
-  `tests/agent-workspace-remote-test-jobs.el`.
+  `tests/agent-workspace-remote-test-jobs.el`. Programs talked to there are in
+  `tests/agent-workspace-remote-test-agent.el`.
 - The container, the key and the configuration go as the tests end, passed or failed. The image
   (`agent-workspace-remote-tests`) stays, for the next run: `docker rmi agent-workspace-remote-tests` removes it.
 - Without Docker, those tests are skipped, and the summary says why. `DOCKER` names another program, such as `podman`.
