@@ -1124,13 +1124,16 @@ EOS
   printf '/\nexit 0\n}\n'
 }
 
-send_files() {  # send_files OPTION NAMES: $folder's NAMES there, links as OPTION says
-  [ -s "$2" ] || return 0
+# send_files NAMES OPTION...: $folder's NAMES there, links and changed files told as OPTIONs say.
+send_files() {
+  local list=$1
+  shift
+  [ -s "$list" ] || return 0
   # --force: a file takes the place of a folder a build has filled. ./ before
   # each name: macOS's rsync takes one that starts with # or ; for a comment,
   # --from0 or not, and leaves it out without a word.
-  sed 's|^|./|' "$2" | tr '\n' '\0' |
-    rsync "$1" -ptz --force --from0 --files-from=- -e "${SSH[*]}" "$folder/" "$host:$copy/files/" ||
+  sed 's|^|./|' "$list" | tr '\n' '\0' |
+    rsync "$@" -ptz --force --from0 --files-from=- -e "${SSH[*]}" "$folder/" "$host:$copy/files/" ||
     fail "$machine: the files couldn't be sent (rsync's exit status: ${PIPESTATUS[2]}); the command didn't run"
 }
 
@@ -1789,7 +1792,7 @@ value_of() {  # value_of NAME: the variable's value in $environment, and a "."; 
 run() {
   local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--env NAME]... [--project DIR] [--bash] -- COMMAND [ARG...]'
   local env=() line="" value
-  local agent label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at end="" tried=() i got=0
+  local agent label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at end="" tried=() i got=0 file
   while [ $# -gt 0 ]; do
     # --NAME=VALUE is --NAME VALUE.
     case $1 in --on=*|--folder=*|--send=*|--get=*|--env=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
@@ -1895,8 +1898,15 @@ run() {
   [ -z "$queued" ] || files_to_send
   prepare_script >"$tmp/prepare"
   on_host "$tmp/prepare" >&2 || fail "$machine can't take the files; the command didn't run"
-  send_files -l "$tmp/plain"
-  send_files -L "$tmp/followed"
+  # --checksum: by its size and its time, in seconds, a file written twice
+  # within one looks the same. A link sent as its file is always sent: macOS's
+  # rsync can't read it for its checksum.
+  while IFS= read -r file; do
+    if [ -L "$folder/$file" ]; then printf '%s\n' "$file" >&3; else printf '%s\n' "$file" >&4; fi
+  done <"$tmp/followed" 3>"$tmp/followed.links" 4>"$tmp/followed.files"
+  send_files "$tmp/plain" -l --checksum
+  send_files "$tmp/followed.files" -L --checksum
+  send_files "$tmp/followed.links" -L --ignore-times
 
   start_job "$@"
   say_alive

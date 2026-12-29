@@ -40,6 +40,22 @@ Staged or not, its empty folder too; what a build made there stays."
     (should (equal (agent-workspace-remote-test-run--files dir) '("./a" "./made/output")))
     (should (equal (agent-workspace-remote-test-run--there dir nil "ls") "a\nmade\n"))))
 
+(ert-deftest agent-workspace-remote-run/changed-within-the-second ()
+  "A file changed since the last run is sent, its size and its time the same.
+As one written twice within a second: one git lists, one that --send
+names, and one that a link there leads to."
+  (let* ((dir (agent-workspace-remote-test-run--repository "project" ".gitignore" "/sent/\n" "a" "before" "real" "before"))
+         (names '("a" "sent/b" "real")))
+    (cl-flet ((there () (agent-workspace-remote-test-run--there dir '("--send" "sent") "cat" "a" "sent/b" "sent/link")))
+      (agent-workspace-remote-test-run--write dir "sent/b" "before")
+      (make-symbolic-link "../real" (expand-file-name "sent/link" dir))
+      (dolist (name names) (set-file-times (expand-file-name name dir) 1700000000))
+      (should (equal "beforebeforebefore" (there)))
+      (dolist (name names)
+        (agent-workspace-remote-test-run--write dir name " after")
+        (set-file-times (expand-file-name name dir) 1700000000))
+      (should (equal " after after after" (there))))))
+
 (ert-deftest agent-workspace-remote-run/links-stay-links ()
   "A link that git lists stays one, where it leads nowhere too."
   (let ((dir (agent-workspace-remote-test-run--repository "project" "a" "a")))
