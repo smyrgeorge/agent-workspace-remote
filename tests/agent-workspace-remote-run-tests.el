@@ -350,15 +350,37 @@ Each time, until it can be: the copy still has it."
      (agent-workspace-remote-test-machine) dir "buildbox: ~/\\.cache/.* is there and not ours")))
 
 (ert-deftest agent-workspace-remote-run/the-connection-lost ()
-  "The connection lost while the command runs: 125, saying that it was."
+  "The connection lost while the command runs: 125, saying that it was.
+It's cut once the command's output is here: the machine's server, killed
+sooner, may not have sent it yet."
   (let* ((dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
-         (run (agent-workspace-remote-test-run--call
-               (agent-workspace-remote-test-machine) dir "--host" "buildbox" "--"
-               ;; The session's own server process, not the machine's.
-               "sh" "-c" "echo started; pkill -u builder sshd; sleep 5")))
-    (should (equal (plist-get run :status) 125))
-    (should (equal (plist-get run :out) "started\n"))
-    (should (string-match-p "the connection to buildbox was lost" (plist-get run :err)))))
+         (machine (agent-workspace-remote-test-machine))
+         (default-directory dir)
+         (process-environment
+          (cons (concat "PATH=" (agent-workspace-remote-test-machine-path machine)) process-environment))
+         (err (make-temp-file "err"))
+         (deadline (+ (float-time) 60)))
+    (with-temp-buffer
+      (let ((process (make-process
+                      :name "run" :buffer (current-buffer) :connection-type 'pipe :sentinel #'ignore
+                      :command (list "sh" "-c" "exec \"$@\" 2>\"$0\"" err
+                                     agent-workspace-remote-test-run--command "run" "--host" "buildbox" "--"
+                                     "sh" "-c" "echo started; sleep 30"))))
+        (unwind-protect
+            (progn
+              (while (and (process-live-p process) (zerop (buffer-size)) (< (float-time) deadline))
+                (accept-process-output process 0.1))
+              (should (equal (buffer-string) "started\n"))
+              ;; The session's own server process, not the machine's.
+              (agent-workspace-remote-test-machine-docker
+               "exec" (plist-get machine :id) "pkill" "-u" "builder" "sshd")
+              (while (and (process-live-p process) (< (float-time) deadline))
+                (accept-process-output process 0.1))
+              (should (equal (list (process-status process) (process-exit-status process)) '(exit 125)))
+              (should (equal (buffer-string) "started\n"))
+              (should (string-match-p "the connection to buildbox was lost"
+                                      (with-temp-buffer (insert-file-contents err) (buffer-string)))))
+          (delete-process process))))))
 
 (ert-deftest agent-workspace-remote-run/a-wrong-use ()
   "A wrong use ends with 125, saying what's wrong, and connects to nothing."
