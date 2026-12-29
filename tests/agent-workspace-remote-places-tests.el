@@ -102,6 +102,23 @@ waits is out of the queue, and `machines --jobs' has them all."
                         '(("one" "two" "three" "wide") ("one" "two" "wide" "three"))))
         (should (equal (jobs) "buildbox: no job\n"))))))
 
+(ert-deftest agent-workspace-remote-places/listed-by-number ()
+  "`machines --jobs' lists by the tickets' numbers, whatever the runs' names.
+BusyBox's sort -n reads 4.e5ABCDEFGH as 400000."
+  (agent-workspace-remote-test-with-machine machine
+    (dolist (ticket '("4.e5ABCDEFGH" "5.ABCDEFGHIJ" "10.KLMNOPQRST"))
+      (agent-workspace-remote-test-run--on-machine
+       machine "mkdir -p \"$1\" && printf '%s\\ncopy\\nlaptop\\n/x\\nwaiting\\n1\\n\\n' \"$2\" >\"$1/$2\""
+       ".cache/agent-workspace-remote/jobs" ticket)
+      (agent-workspace-remote-test-machine-docker
+       "exec" "--detach" "--user" "builder" (plist-get machine :id)
+       "sh" "-c" "sleep 60; :" (concat "aw-remote-lock-" (file-name-extension ticket))))
+    (let ((run (agent-workspace-remote-test-command-on
+                machine (agent-workspace-remote-test-places--buildbox) "machines" "--jobs")))
+      (agent-workspace-remote-test-ends run 0)
+      (should (string-match-p "\\`buildbox: 0 running, 3 waiting\n.*  4\\.e5.*\n.*  5\\.A.*\n.*  10\\.K.*\n\\'"
+                              (plist-get run :out))))))
+
 (ert-deftest agent-workspace-remote-places/two-at-once ()
   "With max_jobs 2, two run and no third.
 A second job of a folder that has one running keeps no place empty."

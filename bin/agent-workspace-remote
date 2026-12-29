@@ -706,6 +706,9 @@ look() {
 *}
   before=${choosing:-${before#* }}
 }
+# The tickets given, NUMBER.RUN, a line each, the first one first. By their
+# numbers alone: BusyBox's sort -n takes 4.e5Fg for 400000.
+in_order() { for file; do echo "$file"; done | sort -t . -k 1,1n -k 2; }
 # The ticket $1 read. Status 1: it's gone.
 ticket_read() {
   what='' of='' computer_of='' folder_of='' state='' since='' agent_of=''
@@ -1751,7 +1754,7 @@ jobs_script() {
 cd && [ ! -L "$root" ] && [ ! -L "$root/jobs" ] && cd "$root/jobs" 2>/dev/null || exit 0
 set -- [0-9]*.*
 processes
-for file; do echo "$file"; done | sort -n | while IFS= read -r file; do
+in_order "$@" | while IFS= read -r file; do
   [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
   if [ "$state" = running ]; then state=runs; else state=waits; fi
   printf '%s\t%s\t%s\t%s\t%s\n' "$run" "$state" "$what" "${computer_of:-?}" "${folder_of:-?}"
@@ -2100,7 +2103,7 @@ jobs_now() {  # in a shell of its own: without ps the rest is still said
   set -- [0-9]*.*
   [ -e "$1" ] || exit 0
   processes
-  for file; do echo "$file"; done | sort -n | while IFS= read -r file; do
+  in_order "$@" | while IFS= read -r file; do
     [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
     if [ "$state" = running ]; then state=runs; else state=waits; fi
     case $since in ''|*[!0-9]*) for='?' ;; *) for=$((now - since)) ;; esac
