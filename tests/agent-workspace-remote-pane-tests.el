@@ -243,6 +243,40 @@ JOBS: (ID STATE AGE COMMAND AGENT) each, of this computer."
             (agent-workspace-remote--readings-stop project)
             (when (get-buffer "*machines: a job's output*") (kill-buffer "*machines: a job's output*"))))))))
 
+;;; A job's output
+
+(defun agent-workspace-remote-pane-tests--output (out &optional err)
+  "The text shown of a job's output OUT, and ERR on its stderr."
+  (with-temp-buffer
+    (agent-workspace-remote--output-insert out (or err ""))
+    (buffer-substring-no-properties (point-min) (point-max))))
+
+(ert-deftest agent-workspace-remote-pane/output-carriage-returns ()
+  "Those at a line's end go; what a progress bar wrote over does too, its last state staying."
+  (pcase-dolist (`(,out ,shown)
+                 '(("" "")
+                   ("\r" "")
+                   ("one\r\ntwo\r\n" "one\ntwo\n")
+                   ("one\r\r\n\r\ntwo\r\r" "one\n\ntwo")
+                   ("10%\r50%\r100%\ndone\n" "100%\ndone\n")
+                   ("10%\r50%\r" "50%")
+                   ("10%\r\r\r50%\r\r\nnext" "50%\nnext")
+                   ("\r\r\rx" "x")))
+    (should (equal shown (agent-workspace-remote-pane-tests--output out))))
+  (should (equal "50%\n\nstderr\n2 of 2\n"
+                 (agent-workspace-remote-pane-tests--output "10%\r50%\r" "1 of 2\r2 of 2\r\n"))))
+
+(ert-deftest agent-workspace-remote-pane/output-long-run ()
+  "A long run of carriage returns inside a line takes about what an ordinary output of its size does."
+  (cl-flet ((best (out)
+              ;; The best of a few, against an ordinary output's: a busy machine slows both.
+              (cl-loop repeat 3
+                       minimize (car (benchmark-run (agent-workspace-remote-pane-tests--output out))))))
+    (let ((run (concat (make-string 65535 ?\r) "x"))
+          (ordinary (apply #'concat (make-list 2048 "\e[32mpassed\e[0m a test's name\n"))))
+      (should (equal "x" (agent-workspace-remote-pane-tests--output run)))
+      (should (< (best run) (* 10 (best ordinary)))))))
+
 (provide 'agent-workspace-remote-pane-tests)
 
 ;;; agent-workspace-remote-pane-tests.el ends here

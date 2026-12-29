@@ -705,7 +705,11 @@ Their colours as a terminal's, and nothing else of what drives one."
       (ansi-color-apply-on-region start (point)))
     ;; What a progress bar wrote over: its last state stays.
     (goto-char start)
-    (while (re-search-forward "\r+$" nil t) (replace-match ""))
+    ;; Run by run: "\r+$" would read a long one again from each of its characters.
+    (while (search-forward "\r" nil t)
+      (let ((from (1- (point))))
+        (skip-chars-forward "\r")
+        (when (eolp) (delete-region from (point)))))
     (goto-char start)
     (while (re-search-forward "^.*\r" nil t) (replace-match ""))
     (goto-char (point-max))))
