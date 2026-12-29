@@ -63,13 +63,28 @@
 #                                in the crew.json's "needs". Only machines
 #                                the user trusts are connected to, and
 #                                nothing is changed there.
+#   agent-workspace-remote watch [--machine NAME] [--project DIR]
+#                                What NAME is doing: its processors' use, its
+#                                load, memory and disk, the jobs that run and
+#                                wait there. Once at first, then once for each
+#                                line read, until its input ends. Without
+#                                --machine, this computer, with no connection.
+#                                For the crew's Machines pane, which reads it.
+#   agent-workspace-remote output RUN [--machine NAME] [--project DIR]
+#                                The last output of the job RUN, as watch names
+#                                it, while it runs there.
+#   agent-workspace-remote cancel RUN [--machine NAME] [--project DIR]
+#                                The job RUN stopped there, or out of the
+#                                queue. For the user: an agent stops its own by
+#                                interrupting its command, and can't stop
+#                                another's.
 #
 # Exit status: COMMAND's own; 124 when it was stopped as it took longer than
-# the machine's "timeout_minutes"; 130 when this command was interrupted; 125
-# when it's this command that failed (a wrong use, no machine for LABEL, none
-# reached or trusted, no Emacs, the files not sent, those of --get not brought
-# back though COMMAND ended with 0, the connection lost for good), said on
-# stderr. COMMAND never runs here instead.
+# the machine's "timeout_minutes"; 130 when this command was interrupted, or
+# the user cancelled its job; 125 when it's this command that failed (a wrong
+# use, no machine for LABEL, none reached or trusted, no Emacs, the files not
+# sent, those of --get not brought back though COMMAND ended with 0, the
+# connection lost for good), said on stderr. COMMAND never runs here instead.
 # check's: 0 nothing is missing, 1 something is, 125 a machine wasn't checked.
 # machines --copies, --jobs: 125 when a machine's couldn't be listed.
 #
@@ -411,7 +426,7 @@ project_is() {  # project_is DIR: --project's, else the one whose machines count
 
 new_tmp() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-workspace-remote.XXXXXXXXXX") || fail "no temp folder"
-  trap 'release; rm -rf "$tmp"' EXIT
+  trap 'unwatch; release; rm -rf "$tmp"' EXIT
   trap interrupted INT TERM HUP
 }
 
@@ -531,7 +546,14 @@ quoted() {  # quoted ARG...: ARGs as words for sh
 
 # on_host SCRIPT-FILE [NAME]: run there by sh, whatever the login shell is.
 # NAME: one that ps shows there, as long as it runs.
-on_host() { "${SSH[@]}" -- "$host" "exec sh -s ${2:-}" <"$1"; }
+# No $host: on this computer.
+on_host() {
+  if [ -z "$host" ]; then
+    sh -s "${2:-}" <"$1"
+  else
+    "${SSH[@]}" -- "$host" "exec sh -s ${2:-}" <"$1"
+  fi
+}
 
 # The scripts below are POSIX sh. Each is a function called on its last line,
 # in braces: sh has read all of it before it does anything. $copy is a name
@@ -549,7 +571,8 @@ on_host() { "${SSH[@]}" -- "$host" "exec sh -s ${2:-}" <"$1"; }
 #   runs/RUN/                        a job's output, and how it ended, until
 #                                    it's all here (job_script)
 # and jobs/, a ticket for each job that has a place on the machine or waits
-# for one, of whatever project and computer.
+# for one, of whatever project and computer. Beside them, cancel.RUN: the user
+# cancelled the job RUN, which looks for it while it waits and while it runs.
 root=.cache/agent-workspace-remote
 
 copy_name() {  # copy_name FOLDER: the name of its copy, the same each time
@@ -604,8 +627,9 @@ EOS
 # with no lock to break. While a job looks for its number its file is
 # jobs/choosing.RUN, which the others wait for: they'd miss a lower number.
 # The machine's places go by tickets too (lock_script). A ticket's lines: the
-# job, the name of its copy, its computer, its folder, and "running" once it
-# has its place.
+# job, the name of its copy, its computer, its folder, "waiting" or "running",
+# since when (this machine's clock, in seconds), and the agent it's for, empty
+# for a person's.
 tickets_script() {
   cat <<'EOS'
 # The job of the ticket $1 lives: its command runs, or its connection does
@@ -675,8 +699,11 @@ look() {
 }
 # The ticket $1 read. Status 1: it's gone.
 ticket_read() {
-  what='' of='' computer_of='' folder_of='' state=''
-  { IFS= read -r what; IFS= read -r of; IFS= read -r computer_of; IFS= read -r folder_of; read -r state; } 2>/dev/null <"$1"
+  what='' of='' computer_of='' folder_of='' state='' since='' agent_of=''
+  {
+    IFS= read -r what; IFS= read -r of; IFS= read -r computer_of; IFS= read -r folder_of
+    read -r state; read -r since; IFS= read -r agent_of
+  } 2>/dev/null <"$1"
   [ -n "$what" ]
 }
 EOS
@@ -690,6 +717,7 @@ EOS
 #   RUN free                       it has a place, and the copy once it reads
 #                                  "take": the job may have got one elsewhere
 #   RUN ready TICKET PLACE QUEUED  it has the copy; QUEUED if it waited
+#   RUN cancelled                  the user cancelled it, and its turn is over
 #
 # A place is free for a job when those before it are of fewer folders than its
 # project's max_jobs, none is of its own folder, and all have their place: one
@@ -701,6 +729,7 @@ lock_script() {
   assigned computer "$(uname -n)"
   assigned folder "$folder"
   assigned job "$job"
+  assigned agent "$agent"
   assigned limit "$limit"
   tickets_script
   cat <<'EOS'
@@ -785,7 +814,10 @@ EOF
 # till it ends.
 leave() {
   processes
-  case $ps in *" aw-remote-job-$run"*) ;; *) rm -f "$ticket" "$place" "$root/jobs/choosing.$run" "$copy/jobs/choosing.$run" ;; esac
+  case $ps in
+    *" aw-remote-job-$run"*) ;;
+    *) rm -f "$ticket" "$place" "$root/jobs/choosing.$run" "$copy/jobs/choosing.$run" "$cancel" ;;
+  esac
   exit 0
 }
 # Each a step, status 1 when there's more to wait for.
@@ -794,7 +826,9 @@ get_place() {
   [ -n "$offered" ] || echo "$run free"
   offered=1
   [ -n "$taken" ] || return 1
-  echo running >>"$ticket"
+  # In one step, for whoever reads it. A name that no list of tickets has.
+  { head -n 4 "$ticket"; printf 'running\n%s\n%s\n' "$(date +%s)" "$agent"; } >"$root/jobs/.running.$run" &&
+    mv -f "$root/jobs/.running.$run" "$ticket"
   place=$ticket ticket='' told=''
 }
 get_copy() {
@@ -825,7 +859,11 @@ command -v ps >/dev/null || say "no ps there: install it first"
 job="$job
 ${copy##*/}
 $computer
-$(printf '%s' "$folder" | tr '\n' ' ')"
+$(printf '%s' "$folder" | tr '\n' ' ')
+waiting
+$(date +%s)
+$agent"
+cancel=$root/jobs/cancel.$run
 ticket='' place='' taken='' offered='' ready='' queued='' told='' tries=0 moments=0
 while read -r word; do
   if [ -n "$ready" ]; then
@@ -835,6 +873,10 @@ while read -r word; do
     continue
   fi
   [ "$word" != gone ] || break
+  if [ -e "$cancel" ]; then
+    echo "$run cancelled"
+    break
+  fi
   [ "$word" != take ] || taken=1
   [ -n "$place" ] || get_place || continue
   get_copy && ready=1
@@ -861,6 +903,11 @@ over() {
   [ "$over" -ne 0 ] || over=1
   holders[$1]=""
   leave_queue "$1"
+  # By the user, on one machine: it's over on them all.
+  if grep -q "^$run cancelled\$" "$tmp/queue.$1/held"; then
+    note "${names[$1]}: $told_cancelled"
+    exit 130
+  fi
 }
 
 # join: this job in $machine's queue ($host, $minutes, $limit), as the last N.
@@ -1116,6 +1163,7 @@ job_script() {  # job_script COMMAND [ARG...]
   assigned place "$place"
   assigned limit "$((${minutes:-0} * 60))"
   assigned quiet "$quiet"
+  assigned cancel "$root/jobs/cancel.$run"
   printf '%s\n' "$NAP"
   cat <<'EOS'
 no() { printf 'agent-workspace-remote: %s\n' "$machine: $1; the command did not run" >&2; exit 125; }
@@ -1190,6 +1238,8 @@ watch() {
     spent=$((spent + step))
     if [ -e "$dir/stop" ]; then
       why=stopped
+    elif [ -e "$HOME/$cancel" ]; then
+      why=cancelled
     elif [ "$limit" -gt 0 ] && [ "$spent" -ge "$limit" ]; then
       why=timeout
     elif [ "$silent" -ge "$quiet" ]; then
@@ -1234,6 +1284,7 @@ main() {
     AGENT_WORKSPACE_REMOTE_JOB=$run sh -c "$begin" "$dir/pid" "$@" >"$dir/out" 2>"$dir/err"
   fi
   end=$?
+  rm -f "$HOME/$cancel"
   if mkdir "$dir/ending"; then
     kill "$watcher"
     # What it left in the background may still write its last output. Then the
@@ -1723,7 +1774,7 @@ jobs_on() {  # jobs_on NAME: the jobs there, said. Status 2: they can't be liste
 
 run() {
   local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--project DIR] -- COMMAND [ARG...]'
-  local label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at end="" tried=() i got=0
+  local agent label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at end="" tried=() i got=0
   while [ $# -gt 0 ]; do
     # --NAME=VALUE is --NAME VALUE.
     case $1 in --on=*|--folder=*|--send=*|--get=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
@@ -1776,6 +1827,7 @@ run() {
   copy=$root/$(copy_name "$folder")
   run=${tmp##*.}
   job="$(printf '%s' "$*" | tr '\n\t' '  ' | plain_text | cut -c1-200) (from $(date '+%Y-%m-%d %H:%M'))"
+  agent=$(printf '%s' "${AGENT_WORKSPACE_AGENT:-}" | tr '\n\t' '  ' | plain_text)
 
   while :; do
     ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
@@ -1815,6 +1867,9 @@ run() {
     timeout)
       note "$machine: the command took longer than $(in_minutes $((minutes * 60))) (timeout_minutes), and was stopped"
       status=124 ;;
+    cancelled)
+      note "$machine: $told_cancelled"
+      status=130 ;;
     silent) fail "$machine stopped the command, as it hadn't heard from here for $(in_minutes "$quiet")" ;;
     none) fail "the connection to $machine was lost before the command began; it didn't run" ;;
     *[!0-9]*) fail "$machine: the command is gone, and how it ended isn't known: the machine was started again, or another job of this folder took the copy" ;;
@@ -1941,6 +1996,262 @@ check_machine() {
   [ -z "$missing" ] || { line missing "${missing// /, }"; return 1; }
 }
 
+# ====== WHAT A MACHINE IS DOING ======
+
+# A machine's figures now, then again for each line it reads. A line each,
+# "sample" first and "end" last; what it can't tell is left out:
+#   RUN system Linux
+#   RUN cores 32
+#   RUN cpu 91                       its processors' use since the last time, %
+#   RUN load 29.4                    the last minute's
+#   RUN memory USED TOTAL            in KB
+#   RUN disk USED FREE               in KB, where the home folder is
+#   RUN job STATE SECONDS ID WHAT COMPUTER FOLDER AGENT
+#                                    a tab between them; STATE "runs" or
+#                                    "waits", for SECONDS ("?": not known)
+watch_script() {
+  local machine="" ticket=""
+  start_script
+  tickets_script
+  cat <<'EOS'
+PATH=$PATH:/sbin:/usr/sbin:/usr/bin:/bin
+stat_now() {  # $busy and $all, the time spent so far
+  read -r _ user nice kernel idle wait irq soft steal _ </proc/stat
+  busy=$((user + nice + kernel + ${irq:-0} + ${soft:-0} + ${steal:-0}))
+  all=$((busy + idle + ${wait:-0}))
+}
+linux() {
+  busy_before=$busy all_before=$all
+  stat_now
+  [ "$all" -le "$all_before" ] ||
+    echo "$run cpu $((((busy - busy_before) * 100 + (all - all_before) / 2) / (all - all_before)))"
+  read -r load _ </proc/loadavg && echo "$run load $load"
+  awk -v run="$run" '
+    { kb[$1] = $2 }
+    END {
+      free = "MemAvailable:" in kb ? kb["MemAvailable:"] : kb["MemFree:"] + kb["Buffers:"] + kb["Cached:"]
+      if (kb["MemTotal:"] > 0) print run, "memory", kb["MemTotal:"] - free, kb["MemTotal:"]
+    }' /proc/meminfo
+}
+# As Activity Monitor counts the memory used: the programs', what the system
+# keeps, and what's compressed; not the files it holds for later.
+macos() {
+  iostat -n 0 -c 2 -w 1 2>/dev/null | awk -v run="$run" 'END { if ($3 ~ /^[0-9]+$/) print run, "cpu", 100 - $3 }'
+  sysctl -n vm.loadavg | awk -v run="$run" '{ print run, "load", $2 }'
+  vm_stat | awk -v run="$run" -v total="$(sysctl -n hw.memsize)" '
+    NR == 1 { size = $8 }
+    /^Pages wired down/ { wired = $NF + 0 }
+    /^Pages purgeable/ { purgeable = $NF + 0 }
+    /^Anonymous pages/ { programs = $NF + 0 }
+    /^Pages occupied by compressor/ { compressed = $NF + 0 }
+    END { if (size > 0) printf "%s memory %d %d\n", run, (programs - purgeable + wired + compressed) * size / 1024, total / 1024 }'
+}
+jobs_now() {  # in a shell of its own: without ps the rest is still said
+  [ ! -L "$root" ] && [ ! -L "$root/jobs" ] && cd "$root/jobs" 2>/dev/null || exit 0
+  now=$(date +%s)
+  set -- [0-9]*.*
+  [ -e "$1" ] || exit 0
+  processes
+  for file; do echo "$file"; done | sort -n | while IFS= read -r file; do
+    [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
+    if [ "$state" = running ]; then state=runs; else state=waits; fi
+    case $since in ''|*[!0-9]*) for='?' ;; *) for=$((now - since)) ;; esac
+    printf '%s job %s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$state" "$for" "${file##*.}" "$what" "$computer_of" "$folder_of" "$agent_of"
+  done
+}
+sample() {
+  echo "$run sample"
+  echo "$run system $system"
+  echo "$run cores $cores"
+  case $system in Linux) linux ;; Darwin) macos ;; esac
+  df -kP . | awk -v run="$run" 'END { print run, "disk", $(NF - 3), $(NF - 2) }'
+  (jobs_now)
+  echo "$run end"
+}
+{
+cd || say "no home folder there"
+system=$(uname -s) cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null) busy=0 all=0
+if [ "$system" = Linux ]; then
+  # Since a second ago, not since it was started.
+  stat_now
+  sleep 1
+fi
+sample
+while read -r _; do sample; done
+exit 0
+}
+EOS
+}
+
+# on_machine OPERATION ARG...: watch's, output's and cancel's options read:
+# $job_run, and the machine's $host (empty: this computer) and $machine.
+on_machine() {
+  local op=$1 project="" usage="agent-workspace-remote $1 [--machine NAME] [--project DIR]"
+  shift
+  job_run="" host="" machine=""
+  [ "$op" = watch ] || usage="agent-workspace-remote $op RUN [--machine NAME] [--project DIR]"
+  while [ $# -gt 0 ]; do
+    case $1 in --machine=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in
+      --machine|--project)
+        [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
+        case $1 in --machine) machine=$2 ;; --project) project_is "$2" ;; esac
+        shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      -*) fail "$op: unknown argument \"$1\"; $usage" ;;
+      *)
+        [ "$op" != watch ] && [ -z "$job_run" ] || fail "$op: unknown argument \"$1\"; $usage"
+        # A part of a file's name there.
+        case $1 in ""|*[!A-Za-z0-9]*) fail "$op $1: a job's name is of letters and digits" ;; esac
+        job_run=$1
+        shift ;;
+    esac
+  done
+  [ "$op" = watch ] || [ -n "$job_run" ] || fail "$op: which job? $usage"
+  [ "$op" != cancel ] || [ -z "${AGENT_WORKSPACE_AGENT:-}" ] ||
+    fail "cancel: only the user cancels a job, in the crew's Machines pane; to stop your own, interrupt its command"
+  [ -n "$project" ] || project_is .
+  new_tmp
+  run=${tmp##*.}
+  if [ -z "$machine" ]; then
+    machine="this computer"
+    return
+  fi
+  share_connection
+  ask check "$project" "$machine"
+  read -r machine host trusted <<<"$(tail -n +3 "$asked/reply")"
+  [ "$trusted" = trusted ] || fail "$machine isn't trusted yet: M-x agent-workspace-remote-trust"
+}
+
+reached() {  # $machine is connected to, or this command ends
+  [ -n "$host" ] || return 0
+  if ! connect; then
+    plain_text <"$tmp/ssh" >&2
+    fail "$machine can't be reached over SSH"
+  fi
+}
+
+# The connection was opened by this command: it closes with it, once the jobs
+# on it have ended, not 5 minutes later.
+close_connection() {
+  [ -z "$opened" ] || "${SSH[@]}" -O stop -- "$host" >/dev/null 2>&1 </dev/null
+  opened=""
+}
+
+watch() {
+  local trusted="" status
+  on_machine watch "$@"
+  echo "$run watches"
+  if [ -n "$host" ]; then
+    "${SSH[@]}" -O check -- "$host" >/dev/null 2>&1 </dev/null || opened=1
+    reached
+  fi
+  watch_script >"$tmp/watch"
+  mkfifo "$tmp/lines" || fail "the temp folder can't be written"
+  # Both in the background: a signal ends a wait for them, and then them.
+  on_host "$tmp/lines" "aw-remote-lock-$run" &
+  watching=$!
+  { cat "$tmp/watch"; exec cat; } <&0 >"$tmp/lines" &
+  feeding=$!
+  wait "$watching"
+  status=$?
+  watching=""
+  unwatch
+  [ "$status" -ne 255 ] || fail "the connection to $machine was lost"
+  [ "$status" -eq 0 ] || fail "$machine: sh can't tell what it's doing (exit status $status)"
+}
+
+unwatch() {  # what watch started, ended
+  local pid
+  for pid in "$feeding" "$watching"; do
+    [ -z "$pid" ] || { kill "$pid" && wait "$pid"; } 2>/dev/null
+  done
+  watching="" feeding=""
+  close_connection
+}
+
+# What the scripts below start with: main, called with the job's ticket read,
+# in the home folder.
+job_there_script() {
+  local ticket=""
+  start_script
+  assigned id "$job_run"
+  tickets_script
+  cat <<'EOS'
+there() {
+  cd && [ ! -L "$root" ] && [ ! -L "$root/jobs" ] || say "its jobs can't be read"
+  processes
+  for file in "$root"/jobs/[0-9]*."$id"; do
+    [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
+    main
+    exit 0
+  done
+  say "the job is over"
+}
+EOS
+}
+
+# "RUN new OUT ERR": the numbers of bytes that follow, its output's and its
+# errors', the last 64 KB of each.
+output_script() {
+  job_there_script
+  cat <<'EOS'
+last() {  # last FILE: $size, how many of its bytes
+  size=$(wc -c <"$1") || say "its output can't be read"
+  [ "$size" -le 65536 ] || size=65536
+  size=$((size))
+}
+main() {
+  [ "$state" = running ] || say "the job waits for its place: it has no output yet"
+  case $of in ''|*[!A-Za-z0-9._-]*) say "its copy isn't known" ;; esac
+  ours "$root/$of" && cd "$root/$of/runs/$id" 2>/dev/null || say "the job hasn't begun: it has no output yet"
+  last out
+  out=$size
+  last err
+  # As many as said, however much comes meanwhile.
+  echo "$run new $out $size"
+  tail -c "$out" out | head -c "$out"
+  tail -c "$size" err | head -c "$size"
+}
+{ there; }
+EOS
+}
+
+output() {
+  local trusted="" out err
+  on_machine output "$@"
+  reached
+  output_script >"$tmp/output"
+  on_host "$tmp/output" "aw-remote-lock-$run" >"$tmp/new-output" 2>"$tmp/ssh" || job_not_there
+  read -r out err <<<"$(sed -n "/^$run new /{s///p;q;}" "$tmp/new-output")"
+  show_new "${out:-0}" "${err:-0}"
+}
+
+cancel_script() {
+  job_there_script
+  cat <<'EOS'
+main() {
+  # Those of jobs that ended with nobody to take them away.
+  find "$root/jobs" -name 'cancel.*' -mtime +1 -exec rm -f {} \;
+  : >"$root/jobs/cancel.$id" || say "~/$root/jobs can't be written"
+}
+{ there; }
+EOS
+}
+
+cancel() {
+  local trusted=""
+  on_machine cancel "$@"
+  reached
+  cancel_script >"$tmp/cancel"
+  on_host "$tmp/cancel" "aw-remote-lock-$run" >/dev/null 2>"$tmp/ssh" || job_not_there
+}
+
+job_not_there() {  # what the machine said of it, or that it was lost
+  grep -v "$mux_noise" "$tmp/ssh" | plain_text >&2
+  exit 125
+}
+
 plain_text() { tr -d '\000-\010\013-\037\177'; }  # a machine's text, safe in a terminal
 
 check() {
@@ -1976,11 +2287,15 @@ check() {
 locale=${LC_ALL:-}
 export LC_ALL=C
 lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" over="" held="" pulse="" begun="" ticket="" place="" queued="" job="" started="" told_unsent=$nl
+told_cancelled="the user cancelled the job" watching="" feeding="" opened="" job_run="" host="" machine=""
 [ $# -gt 0 ] || { usage >&2; exit 125; }
 case $1 in
   -h|--help|help) usage ;;
   run) shift; run "$@" ;;
   machines) shift; machines "$@" ;;
   check) shift; check "$@" ;;
-  *) fail "unknown operation \"$1\"; operations: run, machines, check" ;;
+  watch) shift; watch "$@" ;;
+  output) shift; output "$@" ;;
+  cancel) shift; cancel "$@" ;;
+  *) fail "unknown operation \"$1\"; operations: run, machines, check, watch, output, cancel" ;;
 esac

@@ -140,7 +140,7 @@ worktree has its own, so that agents can use one machine at once:
 |---|---|
 | 124 | The command took longer than the machine's `timeout_minutes`, and was stopped. |
 | 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, none left to wait for, one you refused, the files not sent, those of `--get` not brought back from a command that passed, or the connection lost for more than 5 minutes. It says which. |
-| 130 | You interrupted it, and the command was stopped. |
+| 130 | You interrupted it, and the command was stopped. Or you cancelled its job in [the machines' pane](machines-pane.md#its-jobs). |
 | Any other | The command's own. |
 
 A command that ends with one of these itself is passed on too: without a message from `agent-workspace-remote`, it's the
