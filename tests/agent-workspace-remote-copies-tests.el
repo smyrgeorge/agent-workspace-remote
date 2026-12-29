@@ -205,6 +205,35 @@ Neither by the folder's next job, which ends with 125, nor once it's gone."
     (agent-workspace-remote-test-run--there other nil "true")
     (should (equal "mine" (agent-workspace-remote-test-run--on-machine machine "cat numbered/*")))))
 
+;; ====== A FOLDER WHOSE NAME STARTS WITH A DOT ======
+
+(ert-deftest agent-workspace-remote-copies/of-a-hidden-folder ()
+  "The copy of a folder such as ~/.dotfiles is listed, and removed once it's gone."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (stays (agent-workspace-remote-test-run--repository "stays" "a" "a"))
+         (hidden (agent-workspace-remote-test-run--repository ".dotfiles" "a" "a"))
+         (copy (agent-workspace-remote-test-copies--of hidden))
+         (listed (agent-workspace-remote-test-command-on
+                  machine (agent-workspace-remote-test-run--project) "machines" "--copies")))
+    (agent-workspace-remote-test-ends listed 0)
+    (should (string-match-p (format " MB  %s$" (regexp-quote (directory-file-name hidden)))
+                            (plist-get listed :out)))
+    (delete-directory hidden t)
+    (agent-workspace-remote-test-ends
+     (agent-workspace-remote-test-run--call machine stays "--on" "heavy" "--" "true") 0
+     (format "removed the copy of %s, a folder that is gone" (regexp-quote (directory-file-name hidden))))
+    (should-not (agent-workspace-remote-test-copies--there-p machine copy))))
+
+(ert-deftest agent-workspace-remote-copies/of-a-folder-named-as-a-removed-copy ()
+  "A folder named .gone-x keeps its copy when another folder's job runs.
+A copy being removed is named so there."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (other (agent-workspace-remote-test-run--repository "other" "a" "a"))
+         (copy (agent-workspace-remote-test-copies--of
+                (agent-workspace-remote-test-run--repository ".gone-x" "a" "a"))))
+    (agent-workspace-remote-test-run--there other nil "true")
+    (should (agent-workspace-remote-test-copies--there-p machine (concat copy "/files/a")))))
+
 ;; ====== LISTED ======
 
 (ert-deftest agent-workspace-remote-copies/listed ()

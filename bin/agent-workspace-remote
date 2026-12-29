@@ -518,6 +518,8 @@ copy_name() {  # copy_name FOLDER: the name of its copy, the same each time
   # Safe in a shell, there too: macOS's rsync can't protect another.
   local name
   name=$(printf '%s' "${1##*/}" | tr -c 'A-Za-z0-9._-' _ | cut -c1-40)
+  # No dot first: sh's * would pass over it, and .gone-* are copies being removed.
+  case $name in .*) name=_${name#.} ;; esac
   printf '%s-%s\n' "${name:-root}" \
     "$(printf '%s\n%s' "$(uname -n)" "$1" | git -C / hash-object --stdin | cut -c1-12)"
 }
