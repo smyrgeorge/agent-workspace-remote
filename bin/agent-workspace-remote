@@ -756,6 +756,7 @@ lock() {
 # this command, so that the next one doesn't find it there.
 release() {
   local polls=0
+  hush
   [ -n "$beat" ] || return 0
   kill "$beat" 2>/dev/null
   wait "$beat" 2>/dev/null
@@ -846,7 +847,8 @@ send_files() {  # send_files OPTION NAMES: $folder's NAMES there, links as OPTIO
 #   pid        its process
 #   status     how it ended: its exit status, or why it was stopped, a word
 # And it reads there what this command says:
-#   heard      changed each time this command asks for more
+#   heard      changed each time this command asks for more, and every minute
+#              while it lives: a reader of its output that pauses stops the asking
 #   stop       to stop COMMAND
 #   done       the output and the files are here: runs/RUN/ can go
 #   gone       this command was killed
@@ -1090,6 +1092,38 @@ while case $(ps -A -o args=) in *" aw-remote-job-$run"*) ;; *) exit 0 ;; esac; d
 done
 }
 EOS
+}
+
+alive_script() {  # this command lives, whether it asks for more or not
+  assigned copy "$copy"
+  assigned run "$run"
+  cat <<'EOS'
+{
+cd && cd "$copy/runs/$run" && echo "alive $$ $(date +%s)" >heard
+exit 0
+}
+EOS
+}
+
+# say_alive: said to $host from now on, until hush or this command's end. Not on
+# the lock's connection, which isn't opened again once it's lost.
+say_alive() {
+  alive_script >"$tmp/alive"
+  (
+    trap 'kill $!; exit 0' TERM
+    while sleep "$((quiet / 7 + 1))" & wait $! && kill -0 $$; do
+      on_host "$tmp/alive" &
+      wait $!
+    done
+  ) >/dev/null 2>&1 </dev/null 9>&- &
+  pulse=$!
+}
+
+hush() {
+  [ -n "$pulse" ] || return 0
+  kill "$pulse" 2>/dev/null
+  wait "$pulse" 2>/dev/null
+  pulse=""
 }
 
 pause() { sleep "$1" & wait $!; }  # pause SECONDS: a signal ends it, as it wouldn't sleep
@@ -1474,6 +1508,7 @@ run() {
   send_files -L "$tmp/followed"
 
   start_job "$@"
+  say_alive
   follow
   case $end in
     timeout)
@@ -1490,6 +1525,7 @@ run() {
     got=1
   fi
   # The copy is another job's to take.
+  hush
   end_script "done" >"$tmp/done"
   on_host "$tmp/done" >/dev/null 2>&1
   started=""
@@ -1638,7 +1674,7 @@ check() {
 # Names compared and sorted as bytes.
 locale=${LC_ALL:-}
 export LC_ALL=C
-lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" holder="" beat="" ticket="" queued="" job="" started="" told_unsent=$nl
+lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" holder="" beat="" pulse="" ticket="" queued="" job="" started="" told_unsent=$nl
 [ $# -gt 0 ] || { usage >&2; exit 125; }
 case $1 in
   -h|--help|help) usage ;;

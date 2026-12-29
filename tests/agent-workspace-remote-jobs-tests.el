@@ -63,5 +63,36 @@ What goes on is stopped, and nothing is kept of the job on the machine."
     (agent-workspace-remote-test-wait (lambda () (not (process-live-p process))) "The command didn't end")
     (agent-workspace-remote-test-jobs--none-left machine "sleep 1901")))
 
+(ert-deftest agent-workspace-remote-jobs/its-reader-pauses ()
+  "Its output's reader pauses for longer than the machine waits: it goes on.
+So it does when the connections were lost meanwhile."
+  (agent-workspace-remote-test-with-machine cut
+    (let ((process-environment (cons "AGENT_WORKSPACE_REMOTE_RECONNECT=10" process-environment)))
+      (cl-flet ((start (machine)
+                  (let* ((default-directory (agent-workspace-remote-test-run--repository "project" "a" "a"))
+                         (process-environment (agent-workspace-remote-test-environment
+                                               (agent-workspace-remote-test-machine-path machine))))
+                    (make-process
+                     :name "paused" :buffer (generate-new-buffer " *paused*") :connection-type 'pipe
+                     :noquery t :sentinel #'ignore
+                     ;; More than a pipe holds.
+                     :command (list "sh" "-c" "{ \"$@\" 2>/dev/null; echo \"status $?\"; } | { sleep 40; tail -n 3; }"
+                                    "sh" agent-workspace-remote-test-command
+                                    "run" "--project" (agent-workspace-remote-test-run--project) "--on" "heavy" "--"
+                                    "sh" "-c" "seq 1 200000; sleep 45; echo last")))))
+        (let ((runs (list (start (agent-workspace-remote-test-machine)) (start cut))))
+          (agent-workspace-remote-test-wait
+           (lambda () (not (equal "" (agent-workspace-remote-test-jobs--left cut "sleep 45"))))
+           "The job didn't begin")
+          ;; Its output is asked for, and blocks the command here.
+          (sleep-for 3)
+          (agent-workspace-remote-test-machine-exec cut "pkill" "-f" "sshd-session")
+          (dolist (run runs)
+            (agent-workspace-remote-test-wait (lambda () (not (process-live-p run))) "The command didn't end")
+            (while (accept-process-output run 0.05))
+            (should (equal "200000\nlast\nstatus 0\n"
+                           (with-current-buffer (process-buffer run) (buffer-string))))
+            (kill-buffer (process-buffer run))))))))
+
 (provide 'agent-workspace-remote-jobs-tests)
 ;;; agent-workspace-remote-jobs-tests.el ends here
