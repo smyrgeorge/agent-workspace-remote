@@ -104,11 +104,13 @@ nl=$'\n'
 usage() { sed -n '2,/^$/{s/^# \{0,1\}//;p;}' "$0"; }
 
 fail() {  # fail MESSAGE: said, and exit with the status that's no command's
-  printf 'agent-workspace-remote: %s\n' "$1" >&2
+  note "$1"
   exit 125
 }
 
-note() { printf 'agent-workspace-remote: %s\n' "$1" >&2; }
+# In a shell of its own: once nobody reads it, writing ends that shell alone, or
+# leaves what it couldn't write in its buffer, not at the start of our next file.
+note() { (exec >&2; printf 'agent-workspace-remote: %s\n' "$1"); }
 
 unsent() {  # unsent NAME WHY: a file of --send's left out, said once
   # The files are listed again once the user answered, or another job ended.

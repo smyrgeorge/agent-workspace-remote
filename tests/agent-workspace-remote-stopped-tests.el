@@ -36,6 +36,34 @@
   "Interrupted, by each signal, a run leaves no process of its job there."
   (agent-workspace-remote-test-jobs--interrupted (agent-workspace-remote-test-machine)))
 
+(ert-deftest agent-workspace-remote-stopped/interrupted-with-no-reader ()
+  "Interrupted once nobody reads what it says, it stops its job all the same."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
+         (default-directory dir)
+         (pid (make-temp-file "pid"))
+         (process-environment (agent-workspace-remote-test-environment
+                               (agent-workspace-remote-test-machine-path machine)))
+         (run (make-process
+               :name "no-reader" :noquery t :connection-type 'pipe
+               :command (list "sh" "-c" "sh -c 'echo $$ >\"$0\"; exec \"$@\" 2>&1 </dev/null' \"$0\" \"$@\" | head -n 1" pid
+                              agent-workspace-remote-test-command "run" "--on" "heavy"
+                              "--project" (agent-workspace-remote-test-run--project)
+                              "--" "sh" "-c" "echo started; sleep 1611"))))
+    (unwind-protect
+        (let (command)
+          (agent-workspace-remote-test-wait
+           (lambda () (string-match-p "sleep 1611" (agent-workspace-remote-test-jobs--left machine "sleep 1611")))
+           "The job didn't begin")
+          (setq command (with-temp-buffer (insert-file-contents pid) (string-to-number (buffer-string))))
+          ;; Not 0: that would be this Emacs's own group.
+          (should (> command 1))
+          ;; Its first line read, `head' is gone.
+          (sleep-for 1)
+          (signal-process command 'SIGTERM)
+          (agent-workspace-remote-test-jobs--none-left machine "sleep 1611"))
+      (delete-process run))))
+
 (ert-deftest agent-workspace-remote-stopped/interrupted-without-setsid ()
   "So it does on a machine that has no setsid."
   (agent-workspace-remote-test-with-machine machine
