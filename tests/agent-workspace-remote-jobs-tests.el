@@ -49,6 +49,27 @@ What goes on is stopped, and nothing is kept of the job on the machine."
                               (agent-workspace-remote-test-run--repository "project" "a" "a") nil
                               "sh" "-c" "trap 'echo handled' INT; kill -INT $$; :"))))
 
+(ert-deftest agent-workspace-remote-jobs/ends-once-its-over ()
+  "What says that the command lives ends with the job, its first signal lost.
+The command's own functions, in a shell whose `trap' loses what comes in
+its first half second."
+  (let ((process (make-process
+                  :name "hush" :buffer nil :noquery t :connection-type 'pipe
+                  :command (list "bash" "-c"
+                                 "eval \"$(sed -n -e '/^say_alive() {/,/^}/p' -e '/^hush() {/,/^}/p' \"$1\")\"
+alive_script() { :; }
+on_host() { :; }
+trap() { builtin trap '' TERM; sleep 0.5; builtin trap \"$@\"; }
+tmp=$2 quiet=420
+say_alive && sleep 0.2 && hush"
+                                 "bash" agent-workspace-remote-test-command
+                                 (make-temp-file (expand-file-name "alive-" agent-workspace-remote-test-tmp) t)))))
+    (unwind-protect
+        (progn
+          (agent-workspace-remote-test-wait (lambda () (not (process-live-p process))) "It goes on")
+          (should (eql 0 (process-exit-status process))))
+      (delete-process process))))
+
 (ert-deftest agent-workspace-remote-jobs/nobody-reads-its-output ()
   "Its output's reader gone, the job is stopped, not run for nothing."
   (let* ((machine (agent-workspace-remote-test-machine))

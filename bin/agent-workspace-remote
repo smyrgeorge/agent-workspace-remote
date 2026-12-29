@@ -1435,7 +1435,9 @@ say_alive() {
 
 hush() {
   [ -n "$pulse" ] || return 0
-  kill "$pulse" 2>/dev/null
+  # Until it's gone: a signal that comes just before its `wait' is seen only
+  # once its sleep is over, a minute later.
+  while kill "$pulse" 2>/dev/null; do sleep 0.05; done
   wait "$pulse" 2>/dev/null
   pulse=""
 }
