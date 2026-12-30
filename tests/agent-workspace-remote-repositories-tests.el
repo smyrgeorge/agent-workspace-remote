@@ -163,6 +163,34 @@ The turn counts as not synced; the others are back."
         (should (equal (agent-workspace-remote-test-crew--in-repository ada "flow" "cat one") "flow\nthere"))
         (should-not (agent-workspace-remote--work-left ada))))))
 
+(ert-deftest agent-workspace-remote-repositories/one-more-cut-off ()
+  "`agent-workspace repository' whose send is cut off halfway passes, run again."
+  (agent-workspace-remote-test-crew
+    (agent-workspace-remote-test-crew-repositories
+      (let ((rsync (expand-file-name "rsync" bin))
+            (cut (expand-file-name "cut" bin)))
+        ;; It fails once: the machine has begun to receive the files by then.
+        (write-region (format "#!/bin/sh\ncase \" $* \" in *' --force '*) ! rm %s 2>/dev/null || exit 1 ;; esac\nexec %s \"$@\"\n"
+                              (shell-quote-argument cut) (shell-quote-argument (executable-find "rsync")))
+                      nil rsync nil 'silent)
+        (set-file-modes rsync #o755)
+        (let* ((ada (agent-workspace-remote-test-crew--new "ada"))
+               (_ (agent-workspace-remote-test-crew--give ada "build,ui"))
+               (here (directory-file-name (agent-workspace-repository-worktree ada "ui"))))
+          (agent-workspace-remote-test-crew--script
+           (concat "cd \"$1\" && echo more >more; touch ~/worked; until [ -e ~/go ]; do sleep 0.1; done\n"
+                   "for time in 1 2; do agent-workspace repository ui >said 2>&1; echo \"status $?\"; cat said; rm said; done"))
+          (agent-workspace-send ada (format "sh: sh ~/do %s" here) :submit t)
+          (agent-workspace-remote-test-wait
+           (lambda () (equal "yes" (agent-workspace-remote-test-crew--there "[ ! -e worked ] || echo yes"))) "it works")
+          (write-region "" nil cut nil 'silent)
+          (agent-workspace-remote-test-crew--there "touch go")
+          (should (eq (agent-workspace-remote-test-crew--in ada 'stuck 'done) 'done))
+          (should (string-match-p "\\[status 125 .*couldn't be sent to buildbox.* status 0 "
+                                  (agent-workspace-remote-repositories-tests--answer ada)))
+          (should-not (file-exists-p cut))
+          (should (equal (agent-workspace-remote-test-crew--in-repository ada "ui" "cat more") "more")))))))
+
 ;; ====== THE COMMAND ======
 
 (ert-deftest agent-workspace-remote-repositories/others ()

@@ -139,6 +139,81 @@ The agent goes on there after the cut."
     (agent-workspace-remote-test-worktree--bring machine dir)
     (agent-workspace-remote-test-worktree--same machine dir folder)))
 
+;; ====== ONE OF ANOTHER REPOSITORY, IN THE MIDDLE OF A TURN ======
+
+(defun agent-workspace-remote-worktree-cut-tests--other (function)
+  "Call FUNCTION with what works on an agent's worktree of another repository.
+Its folder, and functions: one that runs the command for it with ARGS, one
+that cuts a send of it off at a call, and one that runs a script in it there."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-worktree--new "one" "one\n"))
+         (programs (agent-workspace-remote-worktree-cut-tests--programs machine dir))
+         (call (lambda (&rest args)
+                 (apply #'agent-workspace-remote-test-worktree--call machine dir (append args '("--other"))))))
+    (funcall function dir call
+             (lambda (what)
+               (agent-workspace-remote-worktree-cut-tests--cut programs dir what 1 nil "send" "--other" "--machine" "buildbox"))
+             (lambda (script)
+               (agent-workspace-remote-test-run--on-machine
+                machine (format "cd .cache/agent-workspace-remote/clones/*/worktrees/%s-*/files && %s"
+                                (file-name-nondirectory (directory-file-name dir)) script)))
+             (lambda ()
+               (let ((run (funcall call "send" "--machine" "buildbox" "--bring")))
+                 ;; Whatever it says: that's for the caller.
+                 (agent-workspace-remote-test-ends run 0 "")
+                 (string-match "\\`buildbox:\\(.+\\)\n\\'" (plist-get run :out))
+                 (agent-workspace-remote-test-worktree--same machine dir (match-string 1 (plist-get run :out)))
+                 (plist-get run :err))))))
+
+(ert-deftest agent-workspace-remote-worktree-cut/another-repository ()
+  "A send of it cut off: nothing there is to come back, and it's sent again.
+Work done there all the same is refused, and kept there by the next send."
+  (agent-workspace-remote-worktree-cut-tests--other
+   (lambda (dir call cut there send)
+     (dolist (first '(t nil))
+       (unless first
+         (agent-workspace-remote-test-ends (funcall call "bring") 0))
+       (agent-workspace-remote-test-run--write dir "one" (format "here %s\n" first) "two" (format "two %s\n" first))
+       (funcall cut "^rsync .*--force")
+       (dolist (args '(("bring") ("bring") ("bring" "--if-any")))
+         (agent-workspace-remote-test-ends (apply call args) 0))
+       (should (equal (funcall send) ""))
+       ;; Work in what's half there.
+       (agent-workspace-remote-test-ends (funcall call "bring") 0)
+       (agent-workspace-remote-test-run--write dir "one" (format "again %s\n" first))
+       (funcall cut "^rsync .*--force")
+       (funcall there "echo built >built; git add built; git commit -qm Built; echo mine >two; echo new >new")
+       (dolist (_ '(1 2))
+         (agent-workspace-remote-test-ends
+          (funcall call "bring") 1
+          "the last send of .* was cut off, and work was done there since, .*:\n  new\n  two\n  (the commit: [0-9a-f]+)\n"))
+       (agent-workspace-remote-test-ends (funcall call "bring" "--if-any") 0)
+       (let ((said (funcall send)))
+         (should (string-match "kept there in the commit \\([0-9a-f]+\\)$" said))
+         (should (equal (funcall there (format "c=%s; git show $c:built $c:two $c:new; git log -1 --format=%%s $c^" (match-string 1 said)))
+                        "built\nmine\nnew\nBuilt")))
+       (funcall there "echo there >>one")
+       (agent-workspace-remote-test-ends (funcall call "bring") 0)
+       (funcall send)))))
+
+(ert-deftest agent-workspace-remote-worktree-cut/another-repository-first ()
+  "Its first send cut off: work in what's there isn't passed over."
+  (dolist (cut-at '("^rsync .*--force" "^mv .*/next .*/now"))
+    (agent-workspace-remote-worktree-cut-tests--other
+     (lambda (dir call cut there send)
+       (agent-workspace-remote-test-run--write dir "one" "here\n")
+       (funcall cut cut-at)
+       (when (string-prefix-p "^mv" cut-at)
+         ;; Before it's whole: so it's as never noted.
+         (agent-workspace-remote-test-machine-call
+          "sh" "-c" "cd \"$1\" && rm -rf \"$(git rev-parse --absolute-git-dir)/agent-workspace-remote/next\"" "sh" dir))
+       (agent-workspace-remote-test-ends (funcall call "bring") 0)
+       (funcall there "echo new >new")
+       (agent-workspace-remote-test-ends (funcall call "bring") 1 "\n  new\n")
+       (if (string-prefix-p "^mv" cut-at)
+           (agent-workspace-remote-test-ends (funcall call "send" "--machine" "buildbox" "--bring") 1 "\n  new\n")
+         (should (string-search "kept there in the commit" (funcall send))))))))
+
 ;; ====== WHAT ISN'T THE SYNC'S ======
 
 (ert-deftest agent-workspace-remote-worktree-cut/not-over-ignored ()
