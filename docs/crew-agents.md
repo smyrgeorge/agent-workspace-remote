@@ -84,7 +84,8 @@ prompt, nor what a command itself started.
 - **The machine has the files meanwhile,** as the command may change them. What's there as the turn ends comes back, but
   nothing is sent there.
 - **A prompt you send meanwhile** goes to the agent at once, with no sync before it. What you changed here since doesn't
-  go there: leave the worktree here alone, as during a turn.
+  go there: leave the worktree here alone, as during a turn. Only a worktree of
+  [another repository](#its-roles-other-repositories) that isn't there yet, or only half, is sent first.
 - **Once they're over,** or at the end of the agent's next turn, their work comes back. Only then is the agent free.
 - **They're counted** as a turn ends, then every 3 seconds, and every 10, then every 30, while nothing changes. Emacs
   doesn't wait for it.

@@ -44,6 +44,7 @@ exit \"$status\"
 (defvar agent-workspace-remote-turns-tests--dir nil "The stand-in's folder, while a test runs.")
 (defvar agent-workspace-remote-turns-tests--process nil "The Emacs between, while a test runs.")
 (defvar agent-workspace-remote-turns-tests--deaf nil "Non-nil for an agent that closes its input as it starts.")
+(defvar agent-workspace-remote-turns-tests--others "/o" "The folder of the agent's worktrees of other repositories.")
 (defvar agent-workspace-remote-turns-tests--say nil "What writes for the agent, while a test runs.")
 
 (defun agent-workspace-remote-turns-tests--file (name)
@@ -140,7 +141,7 @@ exit \"$status\"
               :coding 'utf-8-unix :stderr (get-buffer-create " *between's errors*")
               :command (append (agent-workspace-remote--turns-command
                                 "A=1" (agent-workspace-remote-turns-tests--file "remote")
-                                "buildbox" "/w" "/p" "/o" '_claude/origin ,quiet "\\`sh -c "
+                                "buildbox" "/w" "/p" agent-workspace-remote-turns-tests--others '_claude/origin ,quiet "\\`sh -c "
                                 (agent-workspace-remote-turns-tests--file "count") '("ONE"))
                                '("the-agent" "--version" "a b"))))
             (agent-workspace-remote-turns-tests--say
@@ -430,6 +431,40 @@ a send.  Once they're over their work comes back, and then it's said."
     ;; A turn as any again.
     (agent-workspace-remote-turns-tests--turn 3)
     (agent-workspace-remote-turns-tests--synced "send" "bring" "bring" "bring" "send")))
+
+(ert-deftest agent-workspace-remote-turns/commands-left-another-repository ()
+  "While commands run, a worktree that isn't whole there is sent, and no other.
+One that can't be is named, and the agent doesn't get the prompt."
+  (let ((agent-workspace-remote-turns-tests--others (make-temp-file "others" t)))
+    (cl-flet ((worktree (name &rest notes)
+                (let ((dir (expand-file-name name agent-workspace-remote-turns-tests--others))
+                      (git (make-temp-file "git" t)))
+                  (make-directory dir)
+                  (write-region (format "gitdir: %s\n" git) nil (expand-file-name ".git" dir) nil 'silent)
+                  (dolist (note notes)
+                    (let ((file (expand-file-name (concat "agent-workspace-remote/" note) git)))
+                      (make-directory (file-name-directory file) t)
+                      (write-region "buildbox\n" nil file nil 'silent)))))
+              (sent (name)
+                (format "send --folder %s/%s --project /p --other --machine buildbox --bring"
+                        agent-workspace-remote-turns-tests--others name)))
+      (worktree "there" "now/machine" "now/owner")
+      (make-directory (expand-file-name "no-worktree" agent-workspace-remote-turns-tests--others))
+      (agent-workspace-remote-turns-tests--with 60
+        (agent-workspace-remote-turns-tests--left 1 "process 8 1 sh -c make")
+        (agent-workspace-remote-turns-tests--shown (agent-workspace-remote-turns-tests--answer 1))
+        (worktree "a-new%s")
+        (worktree "half" "now/machine" "now/owner" "sending")
+        (agent-workspace-remote-turns-tests--put "fail-send" "125\n")
+        (agent-workspace-remote-turns-tests--emacs (agent-workspace-remote-turns-tests--prompt 2))
+        (should (equal (agent-workspace-remote-turns-tests--error 2)
+                       (concat "a-new%s, the agent's worktree of another repository, couldn't be sent to buildbox,"
+                               " so the agent didn't get this prompt:\nthe send failed λ")))
+        (delete-file (agent-workspace-remote-turns-tests--file "fail-send"))
+        (agent-workspace-remote-turns-tests--turn 3)
+        (should (equal (seq-filter (lambda (line) (string-search " --other " line))
+                                   (agent-workspace-remote-turns-tests--lines "runs"))
+                       (list (sent "a-new%s") (sent "a-new%s") (sent "half"))))))))
 
 (ert-deftest agent-workspace-remote-turns/commands-not-counted ()
   "The machine doesn't answer: the last count stays, and a prompt still goes.

@@ -163,6 +163,38 @@ The turn counts as not synced; the others are back."
         (should (equal (agent-workspace-remote-test-crew--in-repository ada "flow" "cat one") "flow\nthere"))
         (should-not (agent-workspace-remote--work-left ada))))))
 
+(ert-deftest agent-workspace-remote-repositories/one-more-while-commands-run ()
+  "One that its issue's new label gives it while a command it left still runs:
+it's there as the agent is told, and its work comes back.  Those there already
+stay as the command has them."
+  (agent-workspace-remote-test-crew
+    (agent-workspace-remote-test-crew-repositories
+      (let* ((ada (agent-workspace-remote-test-crew--new "ada"))
+             (issue (agent-workspace-remote-test-crew--give ada "build,flow"))
+             (here (lambda (name) (directory-file-name (agent-workspace-repository-worktree ada name))))
+             (there (agent-workspace-place-text ada (funcall here "ui"))))
+        (agent-workspace-send ada (format "left: until [ -e ~/one ]; do sleep 0.1; done; cd %s; echo late >late; touch ~/did; until [ -e ~/go ]; do sleep 0.1; done"
+                                          (funcall here "flow"))
+                              :submit t)
+        (agent-workspace-remote-test-crew--in ada 'waiting 'stuck)
+        (agent-workspace-remote-test-crew--there "touch one; until [ -e did ]; do sleep 0.1; done")
+        (agent-workspace--repositories-added ada (list :id issue :type "task" :title "The lexer") '("ui"))
+        (should (file-exists-p (funcall here "ui")))
+        (agent-workspace-remote-test-wait
+         (lambda () (string-search "got the label ui" (agent-workspace-remote-test-crew--there "cat prompts"))) "it's told")
+        (should (equal (agent-workspace-remote-test-crew--there (format "cat %s/one" there)) "ui"))
+        (agent-workspace-remote-test-crew--in ada 'waiting 'stuck)
+        (agent-workspace-send ada (format "sh: cd %s; echo done >done; git add done; git commit -qm Built; cat %s/late"
+                                          (funcall here "ui") (funcall here "flow"))
+                              :submit t)
+        (agent-workspace-remote-test-crew--in ada 'working)
+        (should (eq (agent-workspace-remote-test-crew--in ada 'waiting 'stuck) 'waiting))
+        (should (string-search "[late ]" (agent-workspace-remote-repositories-tests--answer ada)))
+        (agent-workspace-remote-test-crew--there "touch go")
+        (should (memq (agent-workspace-remote-test-crew--in ada 'desk 'done 'stuck) '(desk done)))
+        (should (equal (agent-workspace-remote-test-crew--in-repository ada "ui" "git log -1 --format=%s; cat done") "Built\ndone"))
+        (should (equal (agent-workspace-remote-test-crew--in-repository ada "flow" "cat late") "late"))))))
+
 (ert-deftest agent-workspace-remote-repositories/one-more-cut-off ()
   "`agent-workspace repository' whose send is cut off halfway passes, run again."
   (agent-workspace-remote-test-crew

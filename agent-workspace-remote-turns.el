@@ -71,7 +71,8 @@
 ;; (THE COMMANDS IT LEFT RUNNING), and how many is in the file COUNT before
 ;; your Emacs learns that the turn is over.  While some run, the machine has
 ;; the files, which they may change: the next prompt goes to the agent with
-;; nothing sent before it.  They're counted again every few seconds, and once
+;; nothing sent before it, but for a worktree in OTHERS that isn't there yet,
+;; made since.  They're counted again every few seconds, and once
 ;; they're over, their work is brought back, and only then does COUNT say so.
 ;;
 ;; Who has the files is noted by each sync, in the worktree's git folder, for
@@ -89,7 +90,8 @@
 (require 'subr-x)
 
 (defvar agent-workspace-remote-turns--sync nil
-  "A function: the command of \"send\", \"bring\" or \"background\", a list.")
+  "A function: the command of \"send\", \"bring\" or \"background\", a list.
+Or that of (\"send\" DIR): DIR alone, a worktree of another repository.")
 
 (defvar agent-workspace-remote-turns--machine nil
   "The name of the machine the agent is on.")
@@ -352,13 +354,25 @@ See note_sync in bin/agent-workspace-remote."
     ;; The work is brought back as any: only one that's cut off isn't known of.
     (file-error (message "Who has the agent's files couldn't be noted: %s" (error-message-string why)))))
 
+(defun agent-workspace-remote-turns--not-there ()
+  "The agent's worktrees of other repositories that no machine has whole.
+Never sent, or the last send of it didn't end: `sending' in its notes."
+  (when (and agent-workspace-remote-turns--others (file-directory-p agent-workspace-remote-turns--others))
+    (seq-filter
+     (lambda (dir)
+       (when-let* (((file-regular-p (expand-file-name ".git" dir)))
+                   (notes (agent-workspace-remote-turns--notes dir)))
+         (or (not (file-exists-p (expand-file-name "now/machine" notes)))
+             (file-exists-p (expand-file-name "sending" notes)))))
+     (directory-files agent-workspace-remote-turns--others t directory-files-no-dot-files-regexp))))
+
 ;; ====== A TURN ======
 
 (defun agent-workspace-remote-turns--before (line id)
   "LINE, the prompt ID, starts a turn: the files sent, then LINE.
 What a turn before left there is brought back first (`send --bring').
 While commands that the agent left running go on, the files there are the
-newer ones: LINE alone."
+newer ones: LINE alone, once each worktree that isn't there yet is."
   (agent-workspace-remote-turns--own-over)
   (cond
    ((or (eq agent-workspace-remote-turns--helpers 'unknown) (not agent-workspace-remote-turns--commands))
@@ -372,11 +386,21 @@ newer ones: LINE alone."
          (agent-workspace-remote-turns--counted (agent-workspace-remote-turns--count listed)))
        (agent-workspace-remote-turns--before line id))))
    ((> agent-workspace-remote-turns--commands 0)
-    (agent-workspace-remote-turns--begin line id))
+    (agent-workspace-remote-turns--before-others (agent-workspace-remote-turns--not-there) line id))
    (t
     (agent-workspace-remote-turns--before-sync
      "send" id "The files couldn't be sent to %s, so the agent didn't get this prompt:\n%s"
      (lambda (_said) (agent-workspace-remote-turns--begin line id))))))
+
+(defun agent-workspace-remote-turns--before-others (dirs line id)
+  "Send each of DIRS, worktrees of other repositories, then LINE, the prompt ID."
+  (if (not dirs)
+      (agent-workspace-remote-turns--begin line id)
+    (agent-workspace-remote-turns--before-sync
+     (list "send" (car dirs)) id
+     (concat (string-replace "%" "%%" (file-name-nondirectory (car dirs)))
+             ", the agent's worktree of another repository, couldn't be sent to %s, so the agent didn't get this prompt:\n%s")
+     (lambda (_said) (agent-workspace-remote-turns--before-others (cdr dirs) line id)))))
 
 (defun agent-workspace-remote-turns--begin (line id)
   "The agent gets LINE, the prompt ID: its turn begins."
@@ -458,11 +482,13 @@ waits.  PROMPT: the id of the one it's for, which can be cancelled meanwhile."
 
 (defun agent-workspace-remote-turns--start (operation then)
   "Run OPERATION, a sync or \"background\", and call THEN once it ended.
+As `agent-workspace-remote-turns--sync' takes it.
 With its status, and what it said.  Return its process."
   (let ((said (generate-new-buffer " *sync*" t))
+        (name (if (consp operation) (car operation) operation))
         (lists (equal operation "background")))
     (make-process
-     :name operation :buffer said :noquery t :connection-type 'pipe :coding 'utf-8-unix
+     :name name :buffer said :noquery t :connection-type 'pipe :coding 'utf-8-unix
      ;; What a sync says on stderr, alone.
      :command (append (list "sh" "-c" (format "exec \"$@\" 2>&1 %s </dev/null 6<&-" (if lists "" ">/dev/null")) "sh")
                       (funcall agent-workspace-remote-turns--sync operation))
@@ -477,7 +503,7 @@ With its status, and what it said.  Return its process."
            (when (and (eql (process-exit-status process) 0) (not lists) (not (string-empty-p text)))
              (message "%s" text))
            (funcall then (process-exit-status process)
-                    (if (and (string-empty-p text) (not lists)) (format "%s failed" operation) text))
+                    (if (and (string-empty-p text) (not lists)) (format "%s failed" name) text))
            (agent-workspace-remote-turns--pump)))))))
 
 ;; ====== THE COMMANDS IT LEFT RUNNING ======
@@ -689,11 +715,13 @@ them."
           agent-workspace-remote-turns--file count
           agent-workspace-remote-turns--sync
           (lambda (operation)
-            (append (list program operation) where
-                    (pcase operation
-                      ("send" (list "--others" others "--machine" machine "--bring"))
-                      ("bring" (list "--others" others))
-                      ("background" (list "--machine" machine)))))
+            (pcase operation
+              (`(,name ,dir) (list program name "--folder" dir "--project" project "--other" "--machine" machine "--bring"))
+              (_ (append (list program operation) where
+                         (pcase operation
+                           ("send" (list "--others" others "--machine" machine "--bring"))
+                           ("bring" (list "--others" others))
+                           ("background" (list "--machine" machine)))))))
           agent-workspace-remote-turns--agent
           (make-process
            :name "agent" :noquery t :connection-type 'pipe :coding 'no-conversion
