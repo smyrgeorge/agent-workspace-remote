@@ -73,11 +73,13 @@ agent-workspace-remote: nothing was changed. The work on buildbox waits there, i
 `give-up` says that the files here are the ones that count, so that `send` isn't refused any more. It's for a machine
 that's gone for good, or work there that you don't want.
 
-- **Nothing there is deleted by it.** The next `send` to that machine writes over the work, and until then `bring` still
-  brings it back.
+- **Nothing there is deleted by it.** The next `send` to that machine writes over the work. Until then `bring` still
+  brings it back, as long as no other machine got the files.
+- **It lasts until that next `send`,** whatever other machines do meanwhile. Work can be given up on several.
 - **The machine needn't be reached,** nor be in the project's list any more. One that couldn't be told says that its
   worktree has work that isn't back until the next `send`, to another worktree that goes on the same branch too: run
-  `give-up` again once it's reached.
+  `give-up` again once it's reached. That tells each machine whose work you gave up. But while another machine has the
+  files, it gives up what's there instead: `bring` them back first.
 - **Files that a `bring` cut off** had put here already stay: see `git status`.
 
 ## A sync that's cut off

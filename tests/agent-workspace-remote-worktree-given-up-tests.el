@@ -86,6 +86,90 @@ left there is found under its old name, and comes back."
       (agent-workspace-remote-test-ends run 0 "removed the copy of .*/agent, a folder that is gone")
       (should-not (string-search folder (plist-get run :out))))))
 
+;; ====== SEVERAL MACHINES ======
+
+(defun agent-workspace-remote-worktree-given-up-tests--with-two (function)
+  "Call FUNCTION with a worktree sent nowhere yet, and what works on it.
+Two machines are the project's: `one', labelled heavy, and `two', other.
+FUNCTION gets the worktree's folder, a function that runs the command with
+MACHINES reached, a list of them, and ARGS, and the two machines."
+  (let ((one (agent-workspace-remote-test-machine-start "host-one"))
+        two)
+    (unwind-protect
+        (let ((project (agent-workspace-remote-test-project
+                        '(:one (:host "host-one" :labels ["heavy"]) :two (:host "host-two" :labels ["other"])))))
+          (setq two (agent-workspace-remote-test-machine-start "host-two"))
+          (dolist (name '("one" "two")) (agent-workspace-remote-test-trust project name))
+          (let ((dir (agent-workspace-remote-test-worktree--new "a" "a\n")))
+            (funcall function dir
+                     (lambda (machines operation &rest args)
+                       (apply #'agent-workspace-remote-test-command
+                              (plist-get (apply #'agent-workspace-remote-test-machine-ssh machines) :path)
+                              dir operation "--project" project args))
+                     one two)))
+      (agent-workspace-remote-test-machine-remove one)
+      (when two (agent-workspace-remote-test-machine-remove two)))))
+
+(defun agent-workspace-remote-worktree-given-up-tests--sent (run name)
+  "The folder on the machine NAME that RUN, a send's, put the files in."
+  (should (equal 0 (plist-get run :status)))
+  (should (string-match (concat "\\`" name ":\\(/home/builder/\\.cache/.+\\)\n\\'") (plist-get run :out)))
+  (match-string 1 (plist-get run :out)))
+
+(ert-deftest agent-workspace-remote-worktree-given-up/another-machine-meanwhile ()
+  "Given up on a machine that's away, it stays so while another has the files.
+What that one did comes back all the same, and the first takes the files again."
+  (agent-workspace-remote-worktree-given-up-tests--with-two
+   (lambda (dir call one two)
+     (let* ((both (list one two))
+            (at-one (agent-workspace-remote-worktree-given-up-tests--sent (funcall call both "send" "--on" "heavy") "one"))
+            at-two)
+       (agent-workspace-remote-test-worktree--there one at-one "echo there >>a")
+       (agent-workspace-remote-test-ends (funcall call (list two) "give-up") 0 "one couldn't be told")
+       (setq at-two (agent-workspace-remote-worktree-given-up-tests--sent
+                     (funcall call (list two) "send" "--bring" "--on" "other") "two"))
+       (agent-workspace-remote-test-worktree--there two at-two "echo new >new")
+       (agent-workspace-remote-test-ends (funcall call (list two) "bring") 0)
+       ;; From a command that still ran on the other: not passed over for the first's.
+       (agent-workspace-remote-test-worktree--there two at-two "echo late >late")
+       (agent-workspace-remote-worktree-given-up-tests--sent
+        (funcall call (list two) "send" "--bring" "--on" "other") "two")
+       (should (equal "a\nlate\nnew" (agent-workspace-remote-test-machine-call "ls" dir)))
+       (agent-workspace-remote-test-ends (funcall call (list two) "bring") 0)
+       (should (equal at-one (agent-workspace-remote-worktree-given-up-tests--sent
+                              (funcall call both "send" "--bring" "--on" "heavy") "one")))
+       (should (equal "a\nlate\nnew\na" (agent-workspace-remote-test-worktree--there one at-one "ls; cat a")))
+       ;; It has the files again: what's done there now isn't given up.
+       (agent-workspace-remote-test-worktree--there one at-one "echo again >>a")
+       (let ((run (funcall call both "send" "--on" "heavy")))
+         (should (equal 1 (plist-get run :status)))
+         (should (string-match-p "one has work that isn't back yet" (plist-get run :err))))))))
+
+(ert-deftest agent-workspace-remote-worktree-given-up/on-two-machines ()
+  "Given up on two machines that are away: neither is forgotten for the other.
+Run again, each that's reached is told, and one told stays so."
+  (agent-workspace-remote-worktree-given-up-tests--with-two
+   (lambda (_dir call one two)
+     (let ((both (list one two)))
+       (cl-flet ((send (label name)
+                   (agent-workspace-remote-worktree-given-up-tests--sent
+                    (funcall call both "send" "--bring" "--on" label) name))
+                 (give-up (machines &rest says)
+                   (let ((run (funcall call machines "give-up")))
+                     (dolist (text says) (agent-workspace-remote-test-ends run 0 text)))))
+         (agent-workspace-remote-test-worktree--there one (send "heavy" "one") "echo one >>a")
+         (give-up nil "one couldn't be told")
+         (agent-workspace-remote-test-worktree--there two (send "other" "two") "echo two >>a")
+         (give-up nil "two couldn't be told")
+         (give-up (list one) "what one has of .* until the next send" "two couldn't be told")
+         (give-up nil "what one has of .* until the next send" "two couldn't be told")
+         (give-up both "what one has of .* until the next send" "what two has of .* until the next send")
+         (agent-workspace-remote-test-worktree--there one (send "heavy" "one") "echo one >>a")
+         (give-up nil "one couldn't be told")
+         (should (equal "a" (agent-workspace-remote-test-worktree--there two (send "other" "two") "cat a")))
+         (agent-workspace-remote-test-ends (funcall call both "bring") 0)
+         (should (equal "a" (agent-workspace-remote-test-worktree--there one (send "heavy" "one") "cat a"))))))))
+
 (provide 'agent-workspace-remote-worktree-given-up-tests)
 
 ;;; agent-workspace-remote-worktree-given-up-tests.el ends here

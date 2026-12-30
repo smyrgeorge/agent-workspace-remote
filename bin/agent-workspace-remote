@@ -2825,6 +2825,9 @@ get_files() {  # --get's, from the copy into $folder. Status 1: they aren't all 
 #   coming                   what's being put here, until it all is: a sync cut
 #                            off halfway leaves files that nobody changed here
 #                            (put_here)
+#   given-up                 the machines whose work was given up, a line each:
+#                            "MACHINE COPY", and " told" once it knows. A line
+#                            goes with the next send there, or a bring from it
 #   index, got/, lock/       ours, to see what changed, for what comes, and
 #                            for one sync at a time
 #
@@ -3526,7 +3529,7 @@ send() {
     # The end of the last sync is noted here first, there it may not be.
     [ -z "$before" ] || cp "$keep/now/there" "$tmp/record"
     # Or it was given up, and the machine couldn't be told.
-    { [ -n "$before" ] && cmp -s "$tmp/there" "$tmp/record"; } || [ "$(given_up)" = "$machine" ] || {
+    { [ -n "$before" ] && cmp -s "$tmp/there" "$tmp/record"; } || given_up || {
       todo="Bring it back first: agent-workspace-remote bring"
       # `bring' goes to the last machine: what's here has moved on since this one had it.
       [ -n "$before" ] ||
@@ -3558,8 +3561,9 @@ send() {
   finish_script >"$tmp/finish"
   on_worktree "$tmp/finish" >"$tmp/finished" && seen_there "$tmp/finished" ||
     fail "$machine: the files aren't all there; run it again"
+  # Before the machine has the files: what's done there from then on isn't given up.
+  not_given_up
   note_sync "$machine" "$tmp/here" "$tmp/there" "$tmp/left"
-  [ "$(given_up)" != "$machine" ] || rm -f "$keep/given-up"
   remove_copies
   path=$(sed -n "s/^$run at //p" "$tmp/finished" | plain_text)
   if [ -n "$starts" ]; then
@@ -3706,15 +3710,31 @@ alone_there() {  # alone_there NOT-DONE: no agent runs in the worktree there any
 # bring that was cut off put here isn't whole.
 has_left() { [ -e "$keep/coming" ] || { [ -n "$(noted machine)" ] && [ "$(noted owner)" != here ]; }; }
 
-# given_up: the machine whose work was given up, until the next send there. The
-# copy it's in is on the next line.
-given_up() { head -n 1 "$keep/given-up" 2>/dev/null; }
+# given_up: what $machine has in $copy was given up, and nothing was sent there,
+# nor brought back from there, since. Work of other machines may be too.
+given_up() { grep -qxF -e "$machine $copy" -e "$machine $copy told" "$keep/given-up" 2>/dev/null; }
+
+note_given_up() {  # note_given_up [told]: that of $machine in $copy is, and whether it was told
+  {
+    [ ! -e "$keep/given-up" ] || grep -vxF -e "$machine $copy" -e "$machine $copy told" "$keep/given-up"
+    printf '%s\n' "$machine $copy${1:+ $1}"
+  } >"$keep/given-up.new" && mv -f "$keep/given-up.new" "$keep/given-up" || fail "$keep can't be written"
+}
+
+not_given_up() {  # that of $machine in $copy isn't any more; the others' still is
+  given_up || return 0
+  if grep -vxF -e "$machine $copy" -e "$machine $copy told" "$keep/given-up" >"$keep/given-up.new"; then
+    mv -f "$keep/given-up.new" "$keep/given-up"
+  else
+    rm -f "$keep/given-up" "$keep/given-up.new"
+  fi || fail "$keep can't be written"
+}
 
 # Nothing there is changed, but for its note of the last sync: what's there
 # counts as brought back, and the next send writes over it.
 give_up() {
   local usage='agent-workspace-remote give-up [--folder DIR] [--project DIR]'
-  local project="" folder=. starts=1 told=""
+  local project="" folder=. starts=1 knows
   while [ $# -gt 0 ]; do
     case $1 in --folder=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -3730,26 +3750,37 @@ give_up() {
   run=${tmp##*.}
   folder_here
   machine=$(noted machine)
-  if ! has_left; then
-    [ -e "$keep/given-up" ] || { note "no machine has work of $folder that isn't back"; return 0; }
-    # Given up already: one that couldn't be told is told now.
-    { read -r machine; read -r copy; } <"$keep/given-up"
-    clone=${copy%/worktrees/*}
+  if has_left; then
+    note_given_up
+    [ ! -d "$keep/got" ] || find "$keep/got" -type d -exec chmod u+rwx {} \;
+    rm -rf "${keep:?}/got" "${keep:?}/coming"
+    { [ ! -d "$keep/now" ] || echo here >"$keep/now/owner"; } || fail "$keep can't be written"
+    echo "$machine $copy" >"$tmp/given-up"
+  elif [ -e "$keep/given-up" ]; then
+    # Given up already: those that couldn't be told are told now.
+    cp "$keep/given-up" "$tmp/given-up"
+  else
+    note "no machine has work of $folder that isn't back"
+    return 0
   fi
   share_connection
-  # In a shell of its own: a machine that's away, or not the project's any more,
-  # is no reason not to.
-  if (trap - EXIT; told_there) 2>"$tmp/why"; then told=1; fi
-  printf '%s\n%s\n' "$machine" "$copy" >"$keep/given-up" || fail "$keep can't be written"
-  [ ! -d "$keep/got" ] || find "$keep/got" -type d -exec chmod u+rwx {} \;
-  rm -rf "${keep:?}/got" "${keep:?}/coming"
-  { [ ! -d "$keep/now" ] || echo here >"$keep/now/owner"; } || fail "$keep can't be written"
-  if [ -n "$told" ]; then
-    note "given up: what $machine has of $folder that isn't back. It stays in ~/$copy/files there until the next send"
-  else
-    plain_text <"$tmp/why" >&2
-    note "given up: what $machine has of $folder that isn't back. $machine couldn't be told: it stays in ~/$copy/files there, and the next send there writes over it"
-  fi
+  while read -r machine copy knows <&3; do
+    clone=${copy%/worktrees/*} their_ref=refs/agent-workspace-remote/${copy##*/}
+    # In a shell of its own: a machine that's away, or not the project's any
+    # more, is no reason not to.
+    if (trap - EXIT; told_there) 2>"$tmp/why"; then
+      knows=told
+      note_given_up told
+    fi
+    # Counted in that shell: the next machine is asked for in a folder of its own.
+    asks=$((asks + 1))
+    if [ -n "$knows" ]; then
+      note "given up: what $machine has of $folder that isn't back. It stays in ~/$copy/files there until the next send"
+    else
+      plain_text <"$tmp/why" >&2
+      note "given up: what $machine has of $folder that isn't back. $machine couldn't be told: it stays in ~/$copy/files there, and the next send there writes over it"
+    fi
+  done 3<"$tmp/given-up"
 }
 
 told_there() {  # the machine told that what it has in the worktree was given up
@@ -3799,7 +3830,7 @@ bring() {
   run=${tmp##*.}
   folder_here
   machine=$(noted machine)
-  [ -n "$machine" ] && [ ! -e "$keep/given-up" ] || [ -z "$if_any" ] || return 0
+  [ -z "$if_any" ] || { [ -n "$machine" ] && ! given_up; } || return 0
   [ -n "$machine" ] || fail "$folder wasn't sent to a machine: there's nothing to bring back"
   share_connection
   ask check "$project" "$machine"
@@ -4019,7 +4050,8 @@ put_here() {
   state_here "" "$tmp/here"
   { comm -23 <(noted left) "$tmp/incoming"; cat "$tmp/not-placed"; } | sort -u >"$tmp/left"
   note_sync here "$tmp/here" "$tmp/there" "$tmp/left"
-  rm -f "$keep/coming" "$keep/given-up"
+  rm -f "$keep/coming"
+  not_given_up
   # Not in `git log --all'.
   in_repository update-ref -d "$our_ref"
   # Not heard there, it's no harm: what's noted here says the same.
