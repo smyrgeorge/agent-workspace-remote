@@ -88,6 +88,25 @@ Work left there by what still ran once it was brought back, too."
       (agent-workspace-remote-test-ends (sync "bring") 0)
       (agent-workspace-remote-test-ends (sync "send" "--machine" "none") 125 "lists no machine none; it lists buildbox, other"))))
 
+(ert-deftest agent-workspace-remote-worktree-refused/late-work-on-another-machine ()
+  "Work left on a machine once another was used: what to do is said, and works."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-worktree--new "a" "a\n"))
+         (folder (agent-workspace-remote-test-worktree--send machine dir)))
+    (agent-workspace-remote-test-worktree--bring machine dir)
+    ;; As if synced with another one since: its name is all that's noted of it.
+    (write-region "other\n" nil
+                  (expand-file-name "agent-workspace-remote/now/machine"
+                                    (agent-workspace-remote-test-machine-call "git" "-C" dir "rev-parse" "--absolute-git-dir"))
+                  nil 'silent)
+    (agent-workspace-remote-test-worktree--there machine folder "echo late >late")
+    (let ((copy (string-remove-suffix "/files" (string-remove-prefix "/home/builder/" folder))))
+      (agent-workspace-remote-test-worktree--refused
+       machine dir "send" "^  late$" (format "copy what you need of it from there, then remove ~/%s there" (regexp-quote copy)))
+      (agent-workspace-remote-test-run--on-machine machine "rm -rf \"$1\"" copy))
+    (should (equal folder (agent-workspace-remote-test-worktree--send machine dir)))
+    (agent-workspace-remote-test-worktree--same machine dir folder)))
+
 (ert-deftest agent-workspace-remote-worktree-refused/not-one-to-bring ()
   "A merge under way, or another branch there, isn't brought: it stays there."
   (let* ((machine (agent-workspace-remote-test-machine))

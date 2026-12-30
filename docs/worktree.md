@@ -59,8 +59,12 @@ agent-workspace-remote: nothing was changed. The work on buildbox waits there: u
 - **Work there that isn't back:** `send` is refused. Bring it back first. That's so for what a command left running there
   changed after `bring`, too.
 - **Both:** `bring` first, as above, then `send`.
+- **Changed here while `bring` runs:** it looks again before it changes the first file, and is refused the same way.
 - **Another machine** gets the files only once they're back from the one that has them. If that one is gone for good,
   delete the folder that `git rev-parse --git-path agent-workspace-remote` names: what's there is given up.
+- **Work that came late on a machine you've left,** from a command that still ran there once another machine had the
+  files: `bring` can't bring it back, and `send` to that machine is refused, naming its files. Copy what you need of them
+  from there, then remove the folder it names: the next `send` makes it anew.
 
 ## A sync that's cut off
 

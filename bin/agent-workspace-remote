@@ -2759,7 +2759,7 @@ look() {  # look [BACK]: the worktree there, in the files of seen_there
 send() {
   local usage='agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR] [--send PATH]... [--project DIR]'
   local label="" named="" project="" folder=. send=() path i tried=()
-  local head tree branch busy sync main_branch="" main_commit="" before parents
+  local head tree branch busy sync main_branch="" main_commit="" before parents todo
   while [ $# -gt 0 ]; do
     case $1 in --on=*|--machine=*|--folder=*|--send=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -2820,9 +2820,13 @@ send() {
   if ! grep -q -e "^$run fresh\$" -e "^$run clean\$" "$held"; then
     # The end of the last sync is noted here first, there it may not be.
     [ -z "$before" ] || cp "$keep/now/there" "$tmp/record"
-    [ -n "$before" ] && cmp -s "$tmp/there" "$tmp/record" ||
-      refuse "$machine has work that isn't back yet, in ~/$copy/files:" "$(changed_in "$tmp/record" "$tmp/there" | indented)" \
-        "Bring it back first: agent-workspace-remote bring"
+    [ -n "$before" ] && cmp -s "$tmp/there" "$tmp/record" || {
+      todo="Bring it back first: agent-workspace-remote bring"
+      # `bring' goes to the last machine: what's here has moved on since this one had it.
+      [ -n "$before" ] ||
+        todo="It came after the last sync with $machine, and can't be brought back any more: copy what you need of it from there, then remove ~/$copy there."
+      refuse "$machine has work that isn't back yet, in ~/$copy/files:" "$(changed_in "$tmp/record" "$tmp/there" | indented)" "$todo"
+    }
   fi
 
   state_here "" "$tmp/here"
