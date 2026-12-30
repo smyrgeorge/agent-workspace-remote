@@ -100,9 +100,12 @@ The connection was lost, say, or another sync of the folder was under way.")
 
 (defvar agent-workspace-remote-turns--agent nil "The process that carries the agent.")
 (defvar agent-workspace-remote-turns--from-here nil "What came from Emacs and waits: lines, or `end'.")
-(defvar agent-workspace-remote-turns--from-there nil "What came from the agent and waits.
+(defvar agent-workspace-remote-turns--from-there nil
+  "What came from the agent and waits.
 Each a cons: when it came, a `float-time', and the line, or `end'.")
-(defvar agent-workspace-remote-turns--came nil "When what's handled came from the agent, or nil: it's from elsewhere.")
+(defvar agent-workspace-remote-turns--came nil
+  "When what's handled came from the agent, a `float-time', or nil.
+Nil for what a timer does, or what came from Emacs.")
 (defvar agent-workspace-remote-turns--pumping nil "Non-nil while what waits is handled.")
 (defvar agent-workspace-remote-turns--syncing nil
   "The sync that runs, or nil: a plist, its :process, and its :prompt's id.
@@ -115,8 +118,10 @@ The agent tells it again as updates, which are no turn.")
 (defvar agent-workspace-remote-turns--tools nil "The ids of the tool calls that run in that turn.")
 (defvar agent-workspace-remote-turns--timer nil "The timer of that turn's quiet stretch.")
 (defvar agent-workspace-remote-turns--session nil "The id of the agent's session, for what's said in it.")
-(defvar agent-workspace-remote-turns--over 0 "When the agent ended the last turn, a `float-time'.")
-(defvar agent-workspace-remote-turns--told 0 "When Emacs was told that the last turn is over, a `float-time'.")
+(defvar agent-workspace-remote-turns--over 0
+  "When the agent ended the last turn, a `float-time'.")
+(defvar agent-workspace-remote-turns--told 0
+  "When Emacs was told that the last turn is over, a `float-time'.")
 
 ;; ====== LINES ======
 
