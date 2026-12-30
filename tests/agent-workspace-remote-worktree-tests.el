@@ -111,6 +111,18 @@ Its submodule's files stay here, and it's no change on either side."
       (should (file-exists-p (expand-file-name "sub/l" dir)))
       (agent-workspace-remote-test-worktree--send machine dir))))
 
+(ert-deftest agent-workspace-remote-worktree/changed-as-it-was-committed ()
+  "A change of the same size, made in the second of a commit, goes there."
+  (let ((machine (agent-workspace-remote-test-machine)))
+    (dotimes (_ 3)
+      (let ((dir (agent-workspace-remote-test-worktree--new "a" "a\n")))
+        (agent-workspace-remote-test-machine-call
+         "sh" "-c" "cd \"$1\" && echo one >a && git commit -q -a -m One && echo two >a" "sh" dir)
+        ;; The first sync's index is made in a later second than the file.
+        (sleep-for 1.2)
+        (should (equal "two" (agent-workspace-remote-test-worktree--there
+                              machine (agent-workspace-remote-test-worktree--send machine dir) "cat a")))))))
+
 ;; ====== WHAT GIT IGNORES ======
 
 (ert-deftest agent-workspace-remote-worktree/ignored ()

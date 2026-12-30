@@ -2275,9 +2275,10 @@ state() {
   [ -n "$busy" ] || [ -z "$(g ls-files -u)" ] || busy='a conflict'
   [ -n "$busy" ] || tree=$(g write-tree) || say "git can't tell what's staged"
   # Our index, of COMMIT's files: the worktree's may have others. It keeps the
-  # files' times, so that only those that changed are read.
+  # files' times, so that only those that changed are read; and its own (-p): a
+  # file as new as its index is read too, as it may have changed since.
   rm -f "$keep/index.lock"
-  [ -f "$keep/index" ] || cp "$git_dir/index" "$keep/index" 2>/dev/null
+  [ -f "$keep/index" ] || cp -p "$git_dir/index" "$keep/index" 2>/dev/null
   gi read-tree --reset "$against" 2>/dev/null || {
     rm -f "$keep/index" "$keep/index.lock"
     gi read-tree --reset "$against" || say "git can't read the commit $against"
