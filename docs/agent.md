@@ -5,8 +5,8 @@ agent-workspace-remote agent --on heavy -- my-agent --acp
 ```
 
 It runs a program that's talked to, such as a coding agent, on the first of [the project's machines](machines.md) that
-has the label `heavy` and is reached. What the command reads goes to the program, and what the program writes comes out
-here, as if it ran on your computer.
+has the label `heavy`, is reached, and has [a place for an agent](machines.md#how-many-agents-at-once). What the command
+reads goes to the program, and what the program writes comes out here, as if it ran on your computer.
 
 [A crew's agents](crew-agents.md) run with it by themselves.
 
@@ -25,8 +25,9 @@ here, as if it ran on your computer.
   with [the crew's commands](crew-commands.md) first: `agent-workspace`, `bd` and `agent-ui` there run on your computer.
 - **Its folder,** without `--folder`, is empty, a new one each time, in `~/.cache/agent-workspace-remote/agents/` on the
   machine. It goes once the program has ended. No file of yours is sent, only [the skills](crew-commands.md#the-skills) of the crew's commands.
-- **No place, no time limit:** it doesn't count in the machine's `max_jobs`, nor does `timeout_minutes` stop it. The
-  machines' pane doesn't list it.
+- **An agent's place, no time limit:** it counts in the machine's `max_agents`, not in its `max_jobs`, and
+  `timeout_minutes` doesn't stop it. Without a place it doesn't run. The [machines' pane](machines-pane.md#its-agents)
+  lists it. With `--folder`, those of one folder have one place.
 
 ## Its input and output
 
@@ -56,6 +57,6 @@ side, then goes on from where it stopped, with nothing lost or repeated.
 
 | Status | Meaning |
 |---|---|
-| 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, one you refused, or the connection lost for too long. It says which. |
+| 125 | It failed itself: a wrong use, no Emacs, no machine with the label, none reached, all full, one you refused, or the connection lost for too long. It says which. |
 | 130 | You interrupted it, or its input ended and the program had to be stopped. |
 | Any other | The program's own. |

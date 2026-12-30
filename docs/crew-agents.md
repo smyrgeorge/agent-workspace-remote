@@ -9,9 +9,9 @@ runs-on: heavy
 ```
 
 An agent whose [role](https://github.com/smyrgeorge/agent-workspace/blob/main/docs/roles.md#on-another-machine) has a
-`runs-on` works on the first of [the project's machines](machines.md) with that label that's reached. Its session, its
-issue and the crew stay in your Emacs. Its worktree goes to the machine before each of its turns, and its work is back
-here once the turn is over.
+`runs-on` works on the first of [the project's machines](machines.md) with that label that's reached and has
+[a place for it](machines.md#how-many-agents-at-once). Its session, its issue and the crew stay in your Emacs. Its
+worktree goes to the machine before each of its turns, and its work is back here once the turn is over.
 
 ## Setting it up
 
@@ -32,8 +32,8 @@ set before the package is loaded is kept.
 
 - **You're asked once** whether you trust a machine that you don't yet, in the crew's Activity panel. Trusting it for
   jobs is trusting it for agents. The agent waits for your answer.
-- **It never runs here instead.** No machine with the label, none reached, or one that you refused: the agent is stuck,
-  and says why. Wake it to try again.
+- **It never runs here instead.** No machine with the label, none reached, all full, or one that you refused: the agent
+  is stuck, and says why. Wake it to try again.
 - **What it has of yours:** its worktree, the project's main branch and the crew's skills. Of your environment, only the
   names it goes by in the crew and, for OpenCode, what its role is denied. `agent-workspace`, `bd` and `agent-ui` there
   run on your computer, if they're [what an agent may ask for](crew-commands.md).
@@ -72,7 +72,8 @@ started. What a turn that's cut off had done stays there, and comes back as the 
 - **A path in what it says is one on the machine:** it doesn't open here as a link. The project's main checkout isn't
   there, only its branch.
 - **A command that it leaves running in the background** isn't noticed: the crew sees the agent as free.
-- **Nothing limits how many agents a machine has.** They don't count in its `max_jobs`.
+- **A heavy command that it runs itself** takes no job's place on the machine, and waits for none
+  ([`max_jobs`](machines.md#how-many-jobs-at-once)).
 - **Its role's other repositories** aren't sent.
 - **A connection lost for more than 5 minutes** ends its session ([If the connection
   drops](agent.md#if-the-connection-drops)).

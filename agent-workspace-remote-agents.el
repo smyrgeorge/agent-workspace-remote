@@ -26,8 +26,9 @@
 ;; An agent whose role has a runs-on: works on another machine.  Agent
 ;; workspace asks `agent-workspace-agent-runs-on-function' for its place
 ;; there as its session is about to start: here, its worktree is sent to the
-;; first machine with that label (bin/agent-workspace-remote send), and what
-;; it works in there is what the answer says.
+;; first machine with that label that has a place for it, `max_agents'
+;; (bin/agent-workspace-remote send), and what it works in there is what the
+;; answer says.
 ;;
 ;; Its program is then run by an Emacs without a window, which syncs its files
 ;; around each of its turns (agent-workspace-remote-turns.el).
@@ -47,6 +48,7 @@
 
 ;; Agent workspace's, loaded with its parts.
 (declare-function agent-workspace-agent-kind "agent-workspace-core" (agent) t)
+(declare-function agent-workspace-agent-name "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-agent-project "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-agent-worktree "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-kind-claude-code-p "agent-workspace-core")
@@ -72,7 +74,10 @@ back first.  Return a function that stops this."
     (let ((process
            (agent-workspace-remote--call
             project
-            (list "env" server agent-workspace-remote--program "send" "--agent" "--bring" "--on" label
+            (list "env" server
+                  ;; Whose place it is there, for who finds the machine full.
+                  (concat "AGENT_WORKSPACE_AGENT=" (agent-workspace-agent-name agent))
+                  agent-workspace-remote--program "send" "--agent" "--bring" "--on" label
                   "--folder" (directory-file-name worktree) "--project" (directory-file-name project))
             (lambda (status out err)
               (funcall answer

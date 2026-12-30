@@ -17,7 +17,8 @@ It's in the project's `crew.json`, in Agent workspace's settings for other packa
   "settings": {
     "remote": {
       "machines": {
-        "buildbox": {"host": "buildbox", "labels": ["linux", "heavy"], "max_jobs": 1, "timeout_minutes": 30},
+        "buildbox": {"host": "buildbox", "labels": ["linux", "heavy"], "max_jobs": 1, "max_agents": 2,
+                     "timeout_minutes": 30},
         "farm": {"host": "farm", "labels": ["heavy"]}
       },
       "needs": ["emacs", "make", "git"],
@@ -39,6 +40,7 @@ for. `send` is optional too: the ignored paths that every job needs in its copy
 | `host` | The machine, as `ssh HOST` takes it. Required. Use an alias of your `~/.ssh/config`, so that no address or user name is in a committed file. |
 | `labels` | What a job can ask for. Without any, no job gets the machine. |
 | `max_jobs` | How many jobs it takes at once ([How many jobs at once](#how-many-jobs-at-once)). Without it: 1. |
+| `max_agents` | How many [agents](crew-agents.md) it has at once, apart from its jobs ([How many agents at once](#how-many-agents-at-once)). Without it: no limit. |
 | `timeout_minutes` | How long a job's command may take there, before it's stopped ([Its time limit](run.md#its-time-limit)). Without it: no limit. |
 
 - **Two files:** `.agent-workspace/crew.json` is the project's, committed. `.agent-shell/agent-workspace/crew.json` is
@@ -88,6 +90,27 @@ agent-workspace-remote: buildbox: waiting for a place (max_jobs 1): make test (f
 - **A machine you don't trust yet** isn't waited for, nor asked about, when the first one is full. The job says so.
 
 [`machines --jobs`](#the-jobs-on-them) lists them.
+
+## How many agents at once
+
+A machine has at most `max_agents` agents at once, those of every project, crew and computer that use it with the same
+account. Without the key there's no limit. An agent never takes a job's place, nor a job an agent's.
+
+- **A full machine is passed over** for the next one with the label. When all those reached are full, the agent doesn't
+  start, and says who has the places:
+
+  ```
+  buildbox: no place for an agent (max_agents 1): ken (from 2026-12-29 10:02) in /home/me/projects/app
+  no machine with the label heavy has a place for the agent (buildbox is full)
+  ```
+
+- **It doesn't wait** for a place as a job does, as an agent may stay for hours. Wake it to try again.
+- **It has its place** from when its files are first sent until it's stopped: asleep, gone home, or its connection lost
+  [for good](agent.md#if-the-connection-drops). A place kept for an agent that then never starts is free again after
+  about 3 minutes.
+- **Projects with different limits:** each agent goes by its own project's `max_agents`, and counts those of the others.
+- **A heavy command that an agent runs itself** on the machine takes no job's place: it runs beside the machine's jobs,
+  whatever `max_jobs` says.
 
 ## Trusting a machine
 
@@ -153,12 +176,12 @@ It prints JSON, and connects to no machine:
 ```json
 {"project": "/home/me/projects/app",
  "machines": [{"name": "buildbox", "host": "buildbox", "labels": ["linux", "heavy"],
-               "max_jobs": 1, "timeout_minutes": 30, "trusted": true}],
+               "max_jobs": 1, "max_agents": 2, "timeout_minutes": 30, "trusted": true}],
  "problems": []}
 ```
 
-`max_jobs` and `timeout_minutes` are `null` when the entry doesn't say: 1 job, and no limit. `problems` has what's wrong
-in the list, a string each.
+`max_jobs`, `max_agents` and `timeout_minutes` are `null` when the entry doesn't say: 1 job, and no limit
+of the others. `problems` has what's wrong in the list, a string each.
 
 ## The jobs on them
 
@@ -167,17 +190,20 @@ agent-workspace-remote machines --jobs
 agent-workspace-remote machines --jobs --on heavy
 ```
 
-It connects to each machine you trust, and lists the jobs that run and wait there, in the order they came:
+It connects to each machine you trust, and lists the jobs that run and wait there, in the order they came, then its
+agents:
 
 ```
-buildbox: 1 running, 2 waiting
+buildbox: 1 running, 2 waiting; 1 agent
   runs   make test (from 2026-12-29 10:02) in /home/me/projects/app
   waits  make lint (from 2026-12-29 10:05) in /home/me/projects/app-fix
   waits  make test (from 2026-12-29 10:07) in /home/me/projects/site, of the computer laptop
+  agent  ken (from 2026-12-29 09:40) in /home/me/projects/app
 farm: no job
 ```
 
-[The machines' pane](machines-pane.md) shows them too, in the crew's app, and cancels them.
+[The machines' pane](machines-pane.md) shows them too, in the crew's app, and cancels a job. An agent's folder is its
+project's; one that's about to start is said to be `starting`.
 
 A job that waits on several machines is listed on each. It ends with 125 when a machine wasn't listed: not reached, or
 not trusted.

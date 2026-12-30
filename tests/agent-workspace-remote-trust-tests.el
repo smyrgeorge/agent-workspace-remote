@@ -29,7 +29,7 @@ keys is the same."
       (agent-workspace-remote-test-list
        project '(:b (:timeout_minutes 30 :labels ["linux" "heavy"] :max_jobs 1 :host "b")))
       (should (trusted project "b"))
-      (dolist (change '((:host "x") (:labels ["linux"]) (:labels ["heavy" "linux"]) (:max_jobs 2) (:timeout_minutes 31)))
+      (dolist (change '((:host "x") (:labels ["linux"]) (:labels ["heavy" "linux"]) (:max_jobs 2) (:max_agents 1) (:timeout_minutes 31)))
         (agent-workspace-remote-test-list project `(:b (,@change ,@entry)))
         (should (equal (list change nil) (list change (trusted project "b")))))
       (agent-workspace-remote-test-list project '(:b (:host "b" :labels ["linux" "heavy"])))
@@ -39,6 +39,12 @@ keys is the same."
       (should (trusted project "b"))
       (agent-workspace-remote-test-list project `(:b ,entry))
       (should-not (trusted project "b")))))
+
+(ert-deftest agent-workspace-remote-trust/trusted-before-max-agents ()
+  "The hash of an entry without max_agents is the one it had before there was one."
+  (should (equal (agent-workspace-remote--hash '(:name "b" :host "b" :labels ("linux" "heavy") :max-jobs 1 :max-agents nil
+                                                 :timeout-minutes nil))
+                 (secure-hash 'sha256 "[\"b\",[\"linux\",\"heavy\"],1,null]"))))
 
 (ert-deftest agent-workspace-remote-trust/a-file-that-isnt-ours ()
   "A trust file that can't be read trusts nothing, says so, and is kept."

@@ -29,7 +29,7 @@
 ;;     "remote": {
 ;;       "machines": {
 ;;         "buildbox": {"host": "buildbox", "labels": ["linux", "heavy"],
-;;                      "max_jobs": 1, "timeout_minutes": 30}
+;;                      "max_jobs": 1, "max_agents": 2, "timeout_minutes": 30}
 ;;       },
 ;;       "needs": ["emacs", "make", "git"],
 ;;       "send": [".deps"]
@@ -52,7 +52,7 @@
 ;; Agent workspace's, loaded with its parts (agent-workspace-remote-request.el).
 (declare-function agent-workspace-crew-read "agent-workspace-saved")
 
-(defconst agent-workspace-remote--machine-keys '(:host :labels :max_jobs :timeout_minutes)
+(defconst agent-workspace-remote--machine-keys '(:host :labels :max_jobs :max_agents :timeout_minutes)
   "The keys of a machine's entry in crew.json.")
 
 (defun agent-workspace-remote--name-p (value)
@@ -88,7 +88,7 @@ ENTRY as JSON has it: (:host \"buildbox\" :labels [\"heavy\"])."
    ((not (vectorp (or (plist-get entry :labels) []))) "its labels aren't a list, [\"heavy\"]")
    ((not (seq-every-p #'agent-workspace-remote--name-p (plist-get entry :labels)))
     "a label of it isn't a string of letters, digits, \".\", \"_\" and \"-\"")
-   ((cl-loop for key in '(:max_jobs :timeout_minutes)
+   ((cl-loop for key in '(:max_jobs :max_agents :timeout_minutes)
              for value = (plist-get entry key)
              when (and (plist-member entry key) (not (and (integerp value) (> value 0))))
              return (format "its %s isn't a whole number above 0" (substring (symbol-name key) 1))))))
@@ -96,8 +96,8 @@ ENTRY as JSON has it: (:host \"buildbox\" :labels [\"heavy\"])."
 (defun agent-workspace-remote--machines-read (entries)
   "The machines of ENTRIES, crew.json's `machines' as JSON has it.
 \(MACHINES . PROBLEMS): each machine a plist, in ENTRIES' order, its :name,
-:host, :labels (a list), :max-jobs and :timeout-minutes (nil: not said);
-each problem a string, naming the entry that's wrong and left out."
+:host, :labels (a list), :max-jobs, :max-agents and :timeout-minutes (nil:
+not said); each problem a string, naming the entry that's wrong and left out."
   (if (not (agent-workspace-remote--object-p entries))
       (list nil "crew.json: the remote machines aren't an object, {\"buildbox\": {\"host\": ...}}: none is used")
     (let (machines problems)
@@ -113,6 +113,7 @@ each problem a string, naming the entry that's wrong and left out."
                         :host (plist-get entry :host)
                         :labels (append (plist-get entry :labels) nil)
                         :max-jobs (plist-get entry :max_jobs)
+                        :max-agents (plist-get entry :max_agents)
                         :timeout-minutes (plist-get entry :timeout_minutes))
                   machines)))
       (cons (nreverse machines) (nreverse problems)))))
@@ -193,6 +194,7 @@ Some test suites time what they run, and miss beside another."
                    (concat (if (cdr labels) "labels " "label ") (string-join labels " and "))
                  "no label")
                (when-let* ((jobs (plist-get machine :max-jobs))) (format "max_jobs %d" jobs))
+               (when-let* ((agents (plist-get machine :max-agents))) (format "max_agents %d" agents))
                (when-let* ((minutes (plist-get machine :timeout-minutes))) (format "timeout_minutes %d" minutes))))
    ", "))
 

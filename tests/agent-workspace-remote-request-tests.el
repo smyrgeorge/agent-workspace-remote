@@ -246,7 +246,7 @@ Asked again once the entry changes; refused, it ends with 125."
 (ert-deftest agent-workspace-remote-request/machines ()
   "`machines' prints them as JSON, those with a label too; it asks nobody."
   (let ((project (agent-workspace-remote-test-project
-                  '(:one (:host "host-one" :labels ["linux" "heavy"] :max_jobs 1 :timeout_minutes 30)
+                  '(:one (:host "host-one" :labels ["linux" "heavy"] :max_jobs 1 :max_agents 3 :timeout_minutes 30)
                     :two (:host "host-two") :bad (:port 1))))
         (ssh (agent-workspace-remote-test-machine-ssh)))
     (agent-workspace-remote-test-trust project "one")
@@ -259,9 +259,9 @@ Asked again once the entry changes; refused, it ends with 125."
           (should (equal (plist-get all :project) (directory-file-name project)))
           (should (equal (plist-get all :machines)
                          [(:name "one" :host "host-one" :labels ["linux" "heavy"]
-                           :max_jobs 1 :timeout_minutes 30 :trusted t)
+                           :max_jobs 1 :max_agents 3 :timeout_minutes 30 :trusted t)
                           (:name "two" :host "host-two" :labels []
-                           :max_jobs :null :timeout_minutes :null :trusted :false)]))
+                           :max_jobs :null :max_agents :null :timeout_minutes :null :trusted :false)]))
           (should (string-match-p "\"bad\" isn't used" (aref (plist-get all :problems) 0)))
           (should (equal (machines temporary-file-directory "--project" project) all)))
         (should (equal (mapcar (lambda (machine) (plist-get machine :name))

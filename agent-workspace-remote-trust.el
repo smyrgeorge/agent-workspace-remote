@@ -58,10 +58,14 @@
 (defun agent-workspace-remote--hash (machine)
   "A hash of MACHINE's whole entry: another once anything in it changes."
   (secure-hash 'sha256 (json-serialize
-                        (vector (plist-get machine :host)
-                                (vconcat (plist-get machine :labels))
-                                (or (plist-get machine :max-jobs) :null)
-                                (or (plist-get machine :timeout-minutes) :null)))))
+                        (vconcat (list (plist-get machine :host)
+                                       (vconcat (plist-get machine :labels))
+                                       (or (plist-get machine :max-jobs) :null)
+                                       (or (plist-get machine :timeout-minutes) :null))
+                                 ;; Only when it's set: those trusted before there
+                                 ;; was one aren't asked about again.
+                                 (when-let* ((agents (plist-get machine :max-agents)))
+                                   (list agents))))))
 
 (defun agent-workspace-remote--trusted ()
   "What you trust, as `agent-workspace-remote--trust-file' has it."

@@ -22,7 +22,8 @@ bin/agent-workspace-remote run --on heavy -- make test
 ```
 
 A machine runs one job at a time, or as many as its `max_jobs` says, whoever's they are. The others wait for a place, in
-order ([How many jobs at once](docs/machines.md#how-many-jobs-at-once)).
+order ([How many jobs at once](docs/machines.md#how-many-jobs-at-once)). Its
+`max_agents` limits its agents, apart from its jobs.
 
 Each folder has a copy of its own on a machine, one job at a time in it, and `--get` brings files back from it. A job
 goes on when the connection drops, and stops on the machine when you interrupt it or it takes too long.
@@ -30,8 +31,8 @@ goes on when the connection drops, and stops on the machine when you interrupt i
 `bin/agent-workspace-remote check` says what a machine lacks before a job fails there
 ([Checking a machine](docs/machines.md#checking-a-machine)).
 
-In the crew's app, `H` opens [the machines' pane](docs/machines-pane.md): the processors' use, memory, disk and jobs of
-each machine, and of your own computer. You read a job's output there, and cancel it.
+In the crew's app, `H` opens [the machines' pane](docs/machines-pane.md): the processors' use, memory, disk, jobs and
+agents of each machine, and of your own computer. You read a job's output there, and cancel it.
 
 A crew's flow runs a merge's suite, or a step's command, on a machine with `runs-on: heavy` in its file
 ([A crew's flows on another machine](docs/flows.md)).
@@ -46,8 +47,7 @@ your computer, if they're what an agent may ask for ([The crew's commands on ano
 A worktree goes to a machine with its branch, its commits and its uncommitted changes, in a clone there where git works,
 and what changed there comes back the same way ([An agent's worktree on another machine](docs/worktree.md)).
 
-**Planned:** an agent's background commands on a machine, a limit to how many agents it has, and its role's other
-repositories.
+**Planned:** an agent's background commands on a machine, and its role's other repositories.
 
 ## Requirements
 

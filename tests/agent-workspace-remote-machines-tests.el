@@ -19,10 +19,10 @@
   "The machines in the list's order, each with what its entry says."
   (should (equal (agent-workspace-remote--machines
                   (agent-workspace-remote-test-project
-                   '(:zed (:host "me@zed.example" :labels ["linux" "heavy"] :max_jobs 2 :timeout_minutes 30)
+                   '(:zed (:host "me@zed.example" :labels ["linux" "heavy"] :max_jobs 2 :max_agents 4 :timeout_minutes 30)
                      :a.b-c_1 (:host "alpha"))))
-                 '(((:name "zed" :host "me@zed.example" :labels ("linux" "heavy") :max-jobs 2 :timeout-minutes 30)
-                    (:name "a.b-c_1" :host "alpha" :labels nil :max-jobs nil :timeout-minutes nil))))))
+                 '(((:name "zed" :host "me@zed.example" :labels ("linux" "heavy") :max-jobs 2 :max-agents 4 :timeout-minutes 30)
+                    (:name "a.b-c_1" :host "alpha" :labels nil :max-jobs nil :max-agents nil :timeout-minutes nil))))))
 
 (ert-deftest agent-workspace-remote-machines/your-list-in-place-of-the-projects ()
   "The machines of .agent-shell/'s crew.json replace the committed ones.
@@ -63,6 +63,8 @@ A change by hand to either is read at once."
                    ("its max_jobs isn't" . "{\"host\": \"b\", \"max_jobs\": 0}")
                    ("its max_jobs isn't" . "{\"host\": \"b\", \"max_jobs\": false}")
                    ("its max_jobs isn't" . "{\"host\": \"b\", \"max_jobs\": 1.5}")
+                   ("its max_agents isn't a whole number above 0" . "{\"host\": \"b\", \"max_agents\": 0}")
+                   ("its max_agents isn't a whole number above 0" . "{\"host\": \"b\", \"max_agents\": \"2\"}")
                    ("its timeout_minutes isn't" . "{\"host\": \"b\", \"timeout_minutes\": \"30\"}")))
     (pcase-let ((`(,machines . ,problems)
                  (agent-workspace-remote--machines
@@ -129,8 +131,8 @@ A change by hand to either is read at once."
 (ert-deftest agent-workspace-remote-machines/in-words ()
   "An entry in words, all of it."
   (should (equal (agent-workspace-remote--machine-text
-                  '(:name "b" :host "h" :labels ("linux" "heavy") :max-jobs 1 :timeout-minutes 30))
-                 "host h, labels linux and heavy, max_jobs 1, timeout_minutes 30"))
+                  '(:name "b" :host "h" :labels ("linux" "heavy") :max-jobs 1 :max-agents 2 :timeout-minutes 30))
+                 "host h, labels linux and heavy, max_jobs 1, max_agents 2, timeout_minutes 30"))
   (should (equal (agent-workspace-remote--machine-text '(:name "b" :host "h")) "host h, no label")))
 
 (provide 'agent-workspace-remote-machines-tests)

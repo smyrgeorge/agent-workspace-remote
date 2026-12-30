@@ -35,8 +35,9 @@
 ;;   machine PROJECT-DIR LABEL [TRIED...]
 ;;        The first machine with LABEL that isn't one of TRIED, trusted:
 ;;        its name, its host, its `timeout_minutes' (empty: none), its
-;;        `max_jobs', then each path that the project's `send' names, a line
-;;        each.
+;;        `max_jobs', its `max_agents' (empty: none), then each path that the
+;;        project's `send' names, a line each.  One of TRIED is a name, or
+;;        NAME/full: it was reached, and has no place for an agent.
 ;;   named PROJECT-DIR NAME
 ;;        The machine NAME, trusted, as `machine' has it.
 ;;   others PROJECT-DIR LABEL TRIED...
@@ -111,6 +112,7 @@ Its quotes as they are, for a terminal, not curved as `user-error' does."
                                      :host (plist-get machine :host)
                                      :labels (vconcat (plist-get machine :labels))
                                      :max_jobs (or (plist-get machine :max-jobs) :null)
+                                     :max_agents (or (plist-get machine :max-agents) :null)
                                      :timeout_minutes (or (plist-get machine :timeout-minutes) :null)
                                      :trusted (or (agent-workspace-remote--trusted-p project machine) :false)))
                              (agent-workspace-remote--labelled machines label)))
@@ -180,8 +182,17 @@ NAME empty: of each."
     (format "%s lists no machine in its crew.json (settings.remote.machines)" (directory-file-name project))))
 
 (defun agent-workspace-remote--no-machine (project machines label tried)
-  "Why none of PROJECT's MACHINES can take a job for LABEL, TRIED not reached."
-  (cond (tried (format "no machine with the label %s can be reached (tried: %s)" label (string-join tried ", ")))
+  "Why none of PROJECT's MACHINES can take a job or an agent for LABEL.
+TRIED: those not reached, and as \"NAME/full\" those with no place for an
+agent."
+  (cond ((seq-some (lambda (name) (string-suffix-p "/full" name)) tried)
+         (format "no machine with the label %s has a place for the agent (%s)" label
+                 (mapconcat (lambda (name)
+                              (if (string-suffix-p "/full" name)
+                                  (concat (string-remove-suffix "/full" name) " is full")
+                                (concat name " can't be reached")))
+                            tried ", ")))
+        (tried (format "no machine with the label %s can be reached (tried: %s)" label (string-join tried ", ")))
         (machines (format "no machine of %s has the label %s; it lists %s" (directory-file-name project) label
                           (mapconcat (lambda (machine)
                                        (format "%s (%s)" (plist-get machine :name)
@@ -201,7 +212,9 @@ already."
   (pcase-let* ((`(,machines . ,problems) (agent-workspace-remote--machines project))
                (machine (if named
                             (seq-find (lambda (machine) (equal (plist-get machine :name) named)) machines)
-                          (seq-find (lambda (machine) (not (member (plist-get machine :name) tried)))
+                          (seq-find (lambda (machine)
+                                      (let ((name (plist-get machine :name)))
+                                        (not (or (member name tried) (member (concat name "/full") tried)))))
                                     (agent-workspace-remote--labelled machines label))))
                (name (plist-get machine :name))
                ;; Read first: wrong, it's said before you're asked anything.
@@ -217,7 +230,8 @@ already."
      ((agent-workspace-remote--trusted-p project machine)
       (apply #'agent-workspace-remote--write dir "reply" "ok" name (plist-get machine :host)
              (format "%s" (or (plist-get machine :timeout-minutes) ""))
-             (number-to-string (agent-workspace-remote--max-jobs machine)) send)
+             (number-to-string (agent-workspace-remote--max-jobs machine))
+             (format "%s" (or (plist-get machine :max-agents) "")) send)
       t)
      ((not (member project (agent-workspace-crews)))
       (agent-workspace-remote--request-fail

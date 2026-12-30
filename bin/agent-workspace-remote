@@ -56,11 +56,14 @@
 #                                COMMAND writes comes out here as it's written,
 #                                each in order and once, though the connection
 #                                drops: it's tried again for 5 minutes.
+#                                A machine that has its "max_agents" already:
+#                                the next one with LABEL. All of them full: it
+#                                ends, and who has the places is said.
 #                                Interrupted (Ctrl-C, TERM, HUP), it stops
 #                                COMMAND there, and all that it started. So
 #                                does the end of its input, 5 seconds later if
 #                                COMMAND hasn't ended by itself. It sends no
-#                                file, waits for no place, and has no time
+#                                file, takes no job's place, and has no time
 #                                limit. There, agent-workspace, bd and
 #                                agent-ui run here what an agent may ask for,
 #                                and refuse the rest (docs/crew-commands.md).
@@ -89,7 +92,7 @@
 #   agent-workspace-remote machines [--on LABEL] [--project DIR]
 #                                The project's machines (those with LABEL) as
 #                                JSON: {"project", "machines": [{"name",
-#                                "host", "labels", "max_jobs",
+#                                "host", "labels", "max_jobs", "max_agents",
 #                                "timeout_minutes", "trusted"}...],
 #                                "problems": [what's wrong in the list...]}.
 #                                It connects to none.
@@ -98,7 +101,8 @@
 #                                size and the folder each is of, as text.
 #   agent-workspace-remote machines --jobs [--on LABEL] [--project DIR]
 #                                The jobs that run and wait on each machine you
-#                                trust, whoever's they are, as text.
+#                                trust, and its agents, whoever's they are, as
+#                                text.
 #   agent-workspace-remote check [MACHINE] [--project DIR]
 #                                MACHINE, or each of the project's: whether
 #                                it's reached, its system, processors and
@@ -112,9 +116,10 @@
 #   agent-workspace-remote watch [--machine NAME] [--project DIR]
 #                                What NAME is doing: its processors' use, its
 #                                load, memory and disk, the jobs that run and
-#                                wait there. Once at first, then once for each
-#                                line read, until its input ends. Without
-#                                --machine, this computer, with no connection.
+#                                wait there, its agents. Once at first, then
+#                                once for each line read, until its input ends.
+#                                Without --machine, this computer, with no
+#                                connection.
 #                                For the crew's Machines pane, which reads it.
 #   agent-workspace-remote output RUN [--machine NAME] [--project DIR]
 #                                The last output of the job RUN, as watch names
@@ -483,7 +488,7 @@ project_is() {  # project_is DIR: --project's, else the one whose machines count
 
 new_tmp() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-workspace-remote.XXXXXXXXXX") || fail "no temp folder"
-  trap 'unwatch; unstream; release; unlock; rm -rf "$tmp"' EXIT
+  trap 'unwatch; unstream; release; unreserve; unlock; rm -rf "$tmp"' EXIT
   trap interrupted INT TERM HUP
 }
 
@@ -682,10 +687,10 @@ EOS
 # those whose job still lives. So a dead job's ticket is passed over by all,
 # with no lock to break. While a job looks for its number its file is
 # jobs/choosing.RUN, which the others wait for: they'd miss a lower number.
-# The machine's places go by tickets too (lock_script). A ticket's lines: the
-# job, the name of its copy, its computer, its folder, "waiting" or "running",
-# since when (this machine's clock, in seconds), and the agent it's for, empty
-# for a person's.
+# The machine's places go by tickets too (lock_script), and so do its agents'
+# (place_script). A ticket's lines: the job, the name of its copy, its computer,
+# its folder, "waiting" or "running", since when (this machine's clock, in
+# seconds), and the agent it's for, empty for a person's.
 tickets_script() {
   cat <<'EOS'
 # The job of the ticket $1 lives: its command runs, or its connection does
@@ -695,12 +700,17 @@ alive() {
   case $ps in
     *" aw-remote-job-${1##*.}"*) return 0 ;;
     *" aw-remote-lock-${1##*.}"*) [ -z "$(find "$1" -mmin +2 2>/dev/null)" ] ;;
-    *) return 1 ;;
+    # Kept for an agent that's about to start: no process of its is there yet.
+    *) [ "$(sed -n 5p "$1" 2>/dev/null)" = reserved ] && [ -z "$(find "$1" -mmin +2 2>/dev/null)" ] ;;
   esac
 }
 processes() {
   ps=$(ps -A -o args=)
   case $ps in *" aw-remote-lock-$run"*) ;; *) say "ps doesn't show the processes there" ;; esac
+}
+tickets_in() {  # $1/jobs is there, for you alone: a command may name a secret
+  [ ! -L "$1/jobs" ] || say "~/$1/jobs is a link, and nothing is deleted through one: remove it"
+  [ -d "$1/jobs" ] || (umask 077; mkdir -p "$1/jobs") 2>/dev/null || [ -d "$1/jobs" ]
 }
 # A ticket in $1/jobs. Status 1: $1 is gone, or can't be written.
 enter() {
@@ -765,6 +775,19 @@ ticket_read() {
   } 2>/dev/null <"$1"
   [ -n "$what" ]
 }
+# $2 called for each ticket of $1/jobs whose job lives, in their order, once
+# it's read; $file is its name. In a shell of its own. Nothing is changed.
+each_ticket() (
+  [ ! -L "$root" ] && [ ! -L "$1" ] && [ ! -L "$1/jobs" ] && cd "$1/jobs" 2>/dev/null || exit 0
+  call=$2
+  set -- [0-9]*.*
+  [ -e "$1" ] || exit 0
+  processes
+  in_order "$@" | while IFS= read -r file; do
+    [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
+    "$call"
+  done
+)
 EOS
 }
 
@@ -825,10 +848,6 @@ made() {
     [ ! -d "$new" ] || { rm -f "$new/made-by-agent-workspace-remote" && rmdir "$new/files" "$new"; }
   fi
   tickets_in "$copy"
-}
-tickets_in() {  # $1/jobs is there, for you alone: a command may name a secret
-  [ ! -L "$1/jobs" ] || say "~/$1/jobs is a link, and nothing is deleted through one: remove it"
-  [ -d "$1/jobs" ] || (umask 077; mkdir -p "$1/jobs") 2>/dev/null || [ -d "$1/jobs" ]
 }
 # Our ticket in $1/jobs, touched. It may be gone while we wait, when the copy
 # was removed or we weren't heard: a new one then. Status 1: none yet.
@@ -1401,6 +1420,8 @@ run_it() {  # run_it INPUT OUTPUT ERRORS COMMAND [ARG...]
     # What carried them, in our group: sshd gave us one of our own.
     trap '' TERM
     kill -TERM "-$$"
+    # It's over: its place is another agent's, whether how it ended was read or not.
+    rm -f "$HOME/$ticket"
   fi
   echo "$end" >"$dir/status.part" && mv "$dir/status.part" "$dir/status"
   wake
@@ -1540,9 +1561,13 @@ EOS
 # the lock's connection, which isn't opened again once it's lost.
 say_alive() {
   alive_script >"$tmp/alive"
+  beat "$((quiet / 7 + 1))"
+}
+
+beat() {  # beat SECONDS: $tmp/alive run on $host that often, until hush or this command's end
   (
     trap 'kill $!; exit 0' TERM
-    while sleep "$((quiet / 7 + 1))" & wait $! && kill -0 $$; do
+    while sleep "$1" & wait $! && kill -0 $$; do
       on_host "$tmp/alive" &
       wait $!
     done
@@ -1682,7 +1707,8 @@ stop_job() {  # the job stopped on $host, if it was begun, as this command ends 
 # ====== AN AGENT ======
 
 # A program that's talked to, on its input and its output, for as long as it
-# runs: a job without a copy, a place and a time limit, in agents/ of ~/$root.
+# runs: a job without a copy and a time limit, in agents/ of ~/$root. Its place
+# is an agent's, not a job's: a ticket in agents/jobs/ (place_script).
 # Its runs/RUN/ has, beside a job's:
 #   files/                   the folder it runs in
 #   in/N.S                   what it's to read, in pieces numbered from 1, each
@@ -1726,6 +1752,144 @@ COUNT='count() {
   case $size in ""|*[!0-9]*) size=$(($(wc -c <"$1"))) ;; *) size=$(($2 + size)) ;; esac
 }'
 eval "$COUNT"
+
+# A place for an agent taken, if fewer than $most have one, or without $most:
+# "RUN place TICKET"; or "RUN full WHO", who has them. It waits for none, as an
+# agent may stay for hours. $job is who it is, $whose the folder it works in:
+# those of one folder have one place, as a session may start while the one
+# before it still ends.
+#
+# A ticket is "asking" until it's known whether there's a place: who comes after
+# waits for that. Then it's "reserved", until it wasn't touched for about 3
+# minutes (alive), and "running" once the agent is.
+place_script() {
+  local copy="" ticket=""
+  start_script
+  assigned computer "$(uname -n)"
+  assigned folder "$(printf '%s' "$project" | tr '\n\t' '  ')"
+  assigned job "$job"
+  assigned agent "$agent"
+  assigned whose "$whose"
+  assigned most "$most"
+  tickets_script
+  printf '%s\n' "$NAP"
+  cat <<'EOS'
+{
+cd || say "no home folder there"
+command -v ps >/dev/null || say "no ps there: install it first"
+agents=$root/agents
+[ ! -L "$root" ] && [ ! -L "$agents" ] || say "~/$agents is a link: make it a folder"
+job="$job
+$whose
+$computer
+$folder
+asking
+$(date +%s)
+$agent"
+tries=0
+until tickets_in "$agents" && enter "$agents"; do
+  tries=$((tries + 1))
+  [ "$tries" -le 10 ] || say "~/$agents can't be written"
+done
+tries=0
+while :; do
+  queue
+  asking=$choosing have=' ' count=0 who='' mine=''
+  while read -r _ file; do
+    [ -n "$file" ] && ticket_read "$file" || continue
+    if [ "$of" = "$whose" ]; then
+      [ "$state" != reserved ] || mine="$mine $file"
+      continue
+    fi
+    [ "$state" != asking ] || asking=1
+    case $have in *" $of "*) continue ;; esac
+    have="$have$of " count=$((count + 1))
+    [ "$computer_of" = "$computer" ] || folder_of="$folder_of, of the computer $computer_of"
+    who="$who${who:+; }$what in $folder_of"
+  done <<EOF
+$earlier
+EOF
+  [ -n "$most" ] || break
+  [ -n "$choosing" ] || [ "$count" -ge "$most" ] || break
+  # One that asks may get none. It doesn't take long.
+  tries=$((tries + 1))
+  [ -n "$asking" ] && [ "$tries" -lt 50 ] || {
+    rm -f "$ticket"
+    printf '%s full %s\n' "$run" "$(printf '%s' "${who:-another agent is getting in line}" | tr -d '\000-\037\177')"
+    exit 0
+  }
+  nap
+done
+# In one step, for whoever reads it. A name that no list of tickets has.
+{ head -n 4 "$ticket"; printf 'reserved\n%s\n%s\n' "$(date +%s)" "$agent"; } >"$agents/jobs/.reserved.$run" &&
+  mv -f "$agents/jobs/.reserved.$run" "$ticket" || say "~/$agents can't be written"
+# What was kept for this folder before: this one is in its stead.
+for file in $mine; do rm -f "$file"; done
+echo "$run place $ticket"
+exit 0
+}
+EOS
+}
+
+# agent_place NOT-DONE: a place for the agent on $machine, its ticket in
+# $reserved. Status 1: it's full, said; 255: its connection was lost. For
+# another reason this command ends.
+agent_place() {
+  local status who
+  place_script >"$tmp/place"
+  on_host "$tmp/place" "aw-remote-lock-$run" >"$tmp/placed" 2>"$tmp/ssh"
+  status=$?
+  reserved=$(sed -n "s/^$run place //p" "$tmp/placed")
+  [ -z "$reserved" ] || return 0
+  [ "$status" -ne 255 ] || return 255
+  if ! grep -q "^$run full " "$tmp/placed"; then
+    grep -v "$mux_noise" "$tmp/ssh" | plain_text >&2
+    fail "$machine can't take an agent; $1"
+  fi
+  who=$(sed -n "s/^$run full //p" "$tmp/placed" | plain_text)
+  note "$machine: no place for an agent (max_agents $most): $who"
+  return 1
+}
+
+# place_or_next NOT-DONE: $machine, connected to, has a place for the agent.
+# Status 1: the next one with the label is to be tried. With $named there's none.
+place_or_next() {
+  local status
+  agent_place "$1"
+  status=$?
+  [ "$status" -ne 0 ] || return 0
+  if [ "$status" -eq 1 ]; then
+    [ -z "$named" ] || fail "$machine has no place for the agent; $1"
+    tried+=("$machine/full")
+  else
+    [ -z "$named" ] || fail "the connection to $machine was lost; $1"
+    note "$machine can't be reached over SSH"
+    tried+=("$machine")
+  fi
+  return 1
+}
+
+agent_is() {  # agent_is WHAT: $job and $agent, for its ticket: its name in the crew, or WHAT
+  agent=$(printf '%s' "${AGENT_WORKSPACE_AGENT:-}" | tr '\n\t' '  ' | plain_text)
+  job="$(printf '%s' "${agent:-$1}" | tr '\n\t' '  ' | plain_text | cut -c1-200) (from $(date '+%Y-%m-%d %H:%M'))"
+}
+
+most_is_right() {  # $most, as Emacs said it: a number, or nothing
+  case $most in *[!0-9]*) fail "Emacs has another version of agent-workspace-remote loaded" ;; esac
+}
+
+# The place that's kept for the agent, touched until it has it.
+keep_place() {
+  echo "cd && touch -c $(quoted "$reserved")" >"$tmp/alive"
+  beat 30
+}
+
+unreserve() {  # the place is another agent's, as this one doesn't start
+  [ -n "$reserved" ] || return 0
+  echo "cd && rm -f $(quoted "$reserved")" >"$tmp/unreserve"
+  reserved=""
+  on_host "$tmp/unreserve" >/dev/null 2>&1
+}
 
 agent_script() {  # agent_script COMMAND [ARG...]
   command_script 0
@@ -1784,6 +1948,9 @@ main() {
     mkfifo "$dir/in.pipe" "$dir/out.pipe" "$dir/err.pipe" "$dir/fed" "$dir/wake" && crew_commands && cd "$dir/files" ||
     no "~/$copy/runs can't be written"
   [ -z "$work" ] || cd "$HOME/$work" || no "the worktree isn't there, in ~/$work: send it first"
+  # In one step, for whoever reads it.
+  { head -n 4 "$HOME/$ticket" && printf 'running\n%s\n' "$(date +%s)" && sed -n 7p "$HOME/$ticket"; } >"$dir/ticket" 2>/dev/null &&
+    mv -f "$dir/ticket" "$HOME/$ticket" || no "another agent took its place"
   PATH=$dir/bin:$PATH
   export PATH
   echo "$run started"
@@ -2069,7 +2236,8 @@ stream() {
 
 agent() {
   local usage='agent-workspace-remote agent --on LABEL|--machine NAME [--folder DIR] [--env NAME]... [--project DIR] -- COMMAND [ARG...]'
-  local label="" named="" project="" folder="" env=() words=() work="" minutes limit tried=() end="" status
+  local label="" named="" project="" folder="" env=() words=() work="" minutes limit most tried=() end="" status
+  local agent whose
   while [ $# -gt 0 ]; do
     case $1 in --on=*|--machine=*|--folder=*|--env=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -2098,7 +2266,12 @@ agent() {
   fi
   [ -n "$project" ] || project_is .
   share_connection
-  copy=$root/agents run=${tmp##*.}
+  run=${tmp##*.}
+  # One without a worktree has a folder of its own.
+  whose=${work:+${copy##*/}}
+  whose=${whose:-$run}
+  copy=$root/agents
+  agent_is "$*"
   { mkdir "$tmp/in" "$tmp/asks" && mkfifo "$tmp/wake" "$tmp/requests"; } || fail "the temp folder can't be written"
   exec 5<>"$tmp/wake" 7<>"$tmp/requests"
 
@@ -2108,12 +2281,17 @@ agent() {
     else
       ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
     fi
-    { read -r _; read -r machine; read -r host; read -r minutes; read -r limit; } <"$asked/reply"
+    { read -r _; read -r machine; read -r host; read -r minutes; read -r limit; read -r most; } <"$asked/reply"
+    most_is_right
     if [ -n "$named" ]; then
       connected "the command didn't run"
+      place_or_next "the command didn't run"
       break
     fi
-    ! connect || break
+    if connect; then
+      ! place_or_next "the command didn't run" || break
+      continue
+    fi
     grep -v "$mux_noise" "$tmp/ssh" >&2
     note "$machine can't be reached over SSH"
     tried+=("$machine")
@@ -2121,11 +2299,14 @@ agent() {
   # They went with the worktree (send --agent), before the agent was told of them.
   [ -n "$work" ] || send_packages
   with_env "$@"
+  ticket=$reserved place=$reserved
   agent_script "${words[@]}" >"$tmp/job"
   # Whoever stops an agent may not wait long: once it's told there, the machine
   # sees to it.
   patience=15
   start_job
+  # It has it by itself now.
+  reserved=""
   say_alive
   read_input >/dev/null 2>&1 &
   reading=$!
@@ -3128,8 +3309,8 @@ look() {  # look [BACK]: the worktree there, in the files of seen_there
 
 send() {
   local usage='agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR] [--send PATH]... [--bring] [--project DIR]'
-  local label="" named="" project="" folder=. send=() path i tried=() back="" agent="" given=()
-  local head tree branch busy sync main_branch="" main_commit="" before parents todo
+  local label="" named="" project="" folder=. send=() path i tried=() back="" starts="" agent given=()
+  local head tree branch busy sync main_branch="" main_commit="" before parents todo most whose job
   while [ $# -gt 0 ]; do
     case $1 in --on=*|--machine=*|--folder=*|--send=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -3142,9 +3323,9 @@ send() {
         given+=("$1" "$2")
         shift 2 ;;
       --bring) back=1; shift ;;
-      # For Emacs, as an agent's session starts: the crew's skills go too, and
-      # each folder there is said (said_folders).
-      --agent) agent=1; given+=("$1"); shift ;;
+      # For Emacs, as an agent's session starts: a place is kept for it, the
+      # crew's skills go too, and each folder there is said (said_folders).
+      --agent) starts=1; given+=("$1"); shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "send: unknown argument \"$1\"; $usage" ;;
     esac
@@ -3165,6 +3346,8 @@ send() {
     send[i]=$path
     i=$((i + 1))
   done
+  whose=${copy##*/}
+  agent_is "an agent"
   before=$(noted machine)
   [ ! -e "$keep/coming" ] ||
     refuse "bringing back the files of $folder from $before was cut off." "" "Run that again first: agent-workspace-remote bring"
@@ -3181,18 +3364,24 @@ send() {
     else
       ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
     fi
-    { read -r _; read -r machine; read -r host; } <"$asked/reply"
-    tail -n +6 "$asked/reply" >"$tmp/project-send"
+    { read -r _; read -r machine; read -r host; read -r _; read -r _; read -r most; } <"$asked/reply"
+    most_is_right
+    tail -n +7 "$asked/reply" >"$tmp/project-send"
     if [ -n "$named" ]; then
       connected "nothing was sent"
+      [ -z "$starts" ] || place_or_next "nothing was sent"
       break
     fi
-    ! connect || break
+    if connect; then
+      [ -z "$starts" ] || place_or_next "nothing was sent" || continue
+      break
+    fi
     grep -v "$mux_noise" "$tmp/ssh" >&2
     note "$machine can't be reached over SSH"
     tried+=("$machine")
   done
 
+  [ -z "$starts" ] || keep_place
   look
   # What's noted of another machine says nothing of this one.
   [ "$before" = "$machine" ] || before=""
@@ -3234,8 +3423,12 @@ send() {
   note_sync "$machine" "$tmp/here" "$tmp/there" "$tmp/left"
   remove_copies
   path=$(sed -n "s/^$run at //p" "$tmp/finished" | plain_text)
-  if [ -n "$agent" ]; then
+  if [ -n "$starts" ]; then
     send_packages
+    # Its last touch: kept until the agent has it, or for about 3 minutes.
+    hush
+    on_host "$tmp/alive" >/dev/null 2>&1
+    reserved=""
     said_folders "$path"
   else
     printf '%s:%s\n' "$machine" "$path"
@@ -3724,29 +3917,27 @@ copies_on() {  # copies_on NAME: the copies there, said. Status 2: they can't be
 
 # ====== THE JOBS ======
 
-# A line each, in the order they came: RUN, "runs" or "waits", the job, its
-# computer and its folder, a tab between them. Nothing is changed.
+# A line each, in the order they came, the jobs then the agents: RUN, "runs" or
+# "waits", or "agent" or "starts", the job, its computer and its folder, a tab
+# between them. Nothing is changed.
 jobs_script() {
   local machine="" ticket=""
   start_script
   tickets_script
   cat <<'EOS'
+listed() { printf '%s\t%s\t%s\t%s\t%s\n' "$run" "$1" "$what" "${computer_of:-?}" "${folder_of:-?}"; }
+job() { if [ "$state" = running ]; then listed runs; else listed waits; fi; }
+agent() { case $state in running) listed agent ;; reserved) listed starts ;; esac; }
 {
-cd && [ ! -L "$root" ] && [ ! -L "$root/jobs" ] && cd "$root/jobs" 2>/dev/null || exit 0
-set -- [0-9]*.*
-processes
-in_order "$@" | while IFS= read -r file; do
-  [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
-  if [ "$state" = running ]; then state=runs; else state=waits; fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$run" "$state" "$what" "${computer_of:-?}" "${folder_of:-?}"
-done
+cd || exit 0
+each_ticket "$root" job && each_ticket "$root/agents" agent || exit 1
 exit 0
 }
 EOS
 }
 
-jobs_on() {  # jobs_on NAME: the jobs there, said. Status 2: they can't be listed
-  local status state what of path runs=0 waits=0 lines=""
+jobs_on() {  # jobs_on NAME: the jobs there and its agents, said. Status 2: they can't be listed
+  local status state what of path runs=0 waits=0 agents=0 lines="" also=""
   visit "$1" "$tmp/jobs" "aw-remote-lock-$run"
   status=$?
   [ "$status" -ne 255 ] || return 2
@@ -3756,14 +3947,22 @@ jobs_on() {  # jobs_on NAME: the jobs there, said. Status 2: they can't be liste
     return 2
   fi
   while IFS=$'\t' read -r _ state what of path; do
-    if [ "$state" = runs ]; then runs=$((runs + 1)); else waits=$((waits + 1)); fi
     [ "$of" = "$(uname -n)" ] || path="$path, of the computer $of"
+    case $state in
+      runs) runs=$((runs + 1)) ;;
+      waits) waits=$((waits + 1)) ;;
+      *)
+        agents=$((agents + 1))
+        [ "$state" != starts ] || path="$path, starting"
+        state=agent ;;
+    esac
     lines=$lines$(printf '  %-5s  %s in %s' "$state" "$what" "$path")$nl
   done < <(grep "^$run$(printf '\t')" "$tmp/found")
+  case $agents in 0) ;; 1) also="; 1 agent" ;; *) also="; $agents agents" ;; esac
   if [ "$((runs + waits))" -eq 0 ]; then
-    printf '%s: no job\n' "$1"
+    printf '%s: no job%s\n' "$1" "$also"
   else
-    printf '%s: %s running, %s waiting\n' "$1" "$runs" "$waits"
+    printf '%s: %s running, %s waiting%s\n' "$1" "$runs" "$waits" "$also"
   fi
   printf '%s' "$lines"
 }
@@ -3794,7 +3993,7 @@ with_env() {  # with_env COMMAND [ARG...]: in $words, the command that runs it w
 run() {
   local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--env NAME]... [--project DIR] [--bash] -- COMMAND [ARG...]'
   local env=() words=() line=""
-  local agent label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at
+  local agent label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" most="" at
   local end="" tried=() i lacking=""
   while [ $# -gt 0 ]; do
     # --NAME=VALUE is --NAME VALUE.
@@ -3866,9 +4065,10 @@ run() {
 
   while :; do
     ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
-    { read -r _; read -r machine; read -r host; read -r minutes; read -r limit; } <"$asked/reply"
+    { read -r _; read -r machine; read -r host; read -r minutes; read -r limit; read -r most; } <"$asked/reply"
     case $minutes/$limit in *[!0-9/]*|*/) fail "Emacs has another version of agent-workspace-remote loaded" ;; esac
-    tail -n +6 "$asked/reply" >"$tmp/project-send"
+    most_is_right
+    tail -n +7 "$asked/reply" >"$tmp/project-send"
     # Before a machine is connected to, as a file may not be one to send; and
     # as they are now, not as they were before the user answered.
     [ "${#tried[@]}" -gt 0 ] && [ -z "$waited" ] || files_to_send
@@ -4041,6 +4241,9 @@ check_machine() {
 #   RUN job STATE SECONDS ID WHAT COMPUTER FOLDER AGENT
 #                                    a tab between them; STATE "runs" or
 #                                    "waits", for SECONDS ("?": not known)
+#   RUN agent STATE SECONDS ID WHAT COMPUTER PROJECT AGENT
+#                                    likewise, an agent there; STATE "runs" or
+#                                    "starts"
 watch_script() {
   local machine="" ticket=""
   start_script
@@ -4078,26 +4281,22 @@ macos() {
     /^Pages occupied by compressor/ { compressed = $NF + 0 }
     END { if (size > 0) printf "%s memory %d %d\n", run, (programs - purgeable + wired + compressed) * size / 1024, total / 1024 }'
 }
-jobs_now() {  # in a shell of its own: without ps the rest is still said
-  [ ! -L "$root" ] && [ ! -L "$root/jobs" ] && cd "$root/jobs" 2>/dev/null || exit 0
-  now=$(date +%s)
-  set -- [0-9]*.*
-  [ -e "$1" ] || exit 0
-  processes
-  in_order "$@" | while IFS= read -r file; do
-    [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
-    if [ "$state" = running ]; then state=runs; else state=waits; fi
-    case $since in ''|*[!0-9]*) for='?' ;; *) for=$((now - since)) ;; esac
-    printf '%s job %s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$state" "$for" "${file##*.}" "$what" "$computer_of" "$folder_of" "$agent_of"
-  done
+said() {  # said KIND STATE
+  case $since in ''|*[!0-9]*) for='?' ;; *) for=$((now - since)) ;; esac
+  printf '%s %s %s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$1" "$2" "$for" "${file##*.}" "$what" "$computer_of" "$folder_of" "$agent_of"
 }
+job() { if [ "$state" = running ]; then said job runs; else said job waits; fi; }
+agent() { case $state in running) said agent runs ;; reserved) said agent starts ;; esac; }
 sample() {
   echo "$run sample"
   echo "$run system $system"
   echo "$run cores $cores"
   case $system in Linux) linux ;; Darwin) macos ;; esac
   df -kP . | awk -v run="$run" 'END { print run, "disk", $(NF - 3), $(NF - 2) }'
-  (jobs_now)
+  # Without ps the rest is still said.
+  now=$(date +%s)
+  each_ticket "$root" job
+  each_ticket "$root/agents" agent
   echo "$run end"
 }
 {
@@ -4319,7 +4518,7 @@ locale=${LC_ALL:-}
 export LC_ALL=C
 lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" over="" held="" pulse="" begun="" ticket="" place="" queued="" job="" started="" told_unsent=$nl
 told_cancelled="the user cancelled the job" watching="" feeding="" sending="" linked="" showing="" reading="" answering="" patience=125 opened="" job_run="" host="" machine=""
-locked="" keep="" got="" our_ref=refs/worktree/agent-workspace-remote not_sent="the command didn't run"
+locked="" reserved="" keep="" got="" our_ref=refs/worktree/agent-workspace-remote not_sent="the command didn't run"
 [ $# -gt 0 ] || { usage >&2; exit 125; }
 case $1 in
   -h|--help|help) usage ;;
