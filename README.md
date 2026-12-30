@@ -2,9 +2,9 @@
 
 **Remote machines for a crew of coding agents.**
 
-Agent workspace remote is to let an [Agent workspace](https://github.com/smyrgeorge/agent-workspace) crew use other
-machines over SSH: run its heavy jobs there, such as builds and test suites, and later its agents. Emacs, the crew and
-its issues stay on your computer.
+Agent workspace remote lets an [Agent workspace](https://github.com/smyrgeorge/agent-workspace) crew use other machines
+over SSH: run its heavy jobs there, such as builds and test suites, and its agents. Emacs, the crew and its issues stay on
+your computer.
 
 It's an [extension of Agent workspace](https://github.com/smyrgeorge/agent-workspace#extensions): a package of its own,
 built on Agent workspace's public functions and hooks alone
@@ -36,6 +36,9 @@ each machine, and of your own computer. You read a job's output there, and cance
 A crew's flow runs a merge's suite, or a step's command, on a machine with `runs-on: heavy` in its file
 ([A crew's flows on another machine](docs/flows.md)).
 
+An agent whose role has `runs-on: heavy` works on a machine. Its worktree goes there before each of its turns, and its
+work is back here once the turn is over ([A crew's agents on another machine](docs/crew-agents.md)).
+
 A program that's talked to, as a coding agent is, runs on a machine with its input and output here, through a dropped
 connection ([Running an agent on another machine](docs/agent.md)). There, `agent-workspace`, `bd` and `agent-ui` run on
 your computer, if they're what an agent may ask for ([The crew's commands on another machine](docs/crew-commands.md)).
@@ -43,7 +46,8 @@ your computer, if they're what an agent may ask for ([The crew's commands on ano
 A worktree goes to a machine with its branch, its commits and its uncommitted changes, in a clone there where git works,
 and what changed there comes back the same way ([An agent's worktree on another machine](docs/worktree.md)).
 
-**Planned:** a crew's agents working on a machine.
+**Planned:** an agent's background commands on a machine, a limit to how many agents it has, and its role's other
+repositories.
 
 ## Requirements
 
@@ -51,7 +55,7 @@ and what changed there comes back the same way ([An agent's worktree on another 
 - [Agent workspace](https://github.com/smyrgeorge/agent-workspace) and [Agent UI](https://github.com/smyrgeorge/agent-ui),
   not on MELPA yet: install them from GitHub first.
 - For the command: your Emacs with its server running (`M-x server-start`), bash, `git`, `rsync` and `ssh` here, `sh`,
-  `rsync` and `ps` on the machine, and `git` for a worktree there.
+  `rsync` and `ps` on the machine, `git` for a worktree there, and an agent's own program, signed in, for an agent.
 
 ## Install
 

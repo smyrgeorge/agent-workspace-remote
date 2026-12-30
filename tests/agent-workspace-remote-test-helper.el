@@ -52,6 +52,11 @@
 (setenv "GIT_CONFIG_GLOBAL" "/dev/null")
 (setenv "GIT_CONFIG_NOSYSTEM" "1")
 
+;; Run by an agent of a crew's: not its project, nor its issues, which a test's
+;; bd would change.
+(dolist (variable '("BEADS_DIR" "BEADS_DB" "BEADS_ACTOR" "AGENT_WORKSPACE_AGENT" "AGENT_WORKSPACE_PROJECT"))
+  (setenv variable))
+
 ;; ====== LOADED ======
 
 (add-to-list 'load-path agent-workspace-remote-test-root)

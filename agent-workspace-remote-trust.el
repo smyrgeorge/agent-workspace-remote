@@ -108,7 +108,7 @@ In place of the entry it had."
 
 (defun agent-workspace-remote--trust-text (project machine)
   "What you're asked of MACHINE for PROJECT, its entry shown."
-  (format "Trust the remote machine %s (%s) for %s?%s Jobs send it the project's files and run commands there."
+  (format "Trust the remote machine %s (%s) for %s?%s Jobs and agents send it the project's files and run commands there."
           (plist-get machine :name) (agent-workspace-remote--machine-text machine)
           (file-name-nondirectory (directory-file-name project))
           (if (agent-workspace-remote--trust-before-p project machine)
@@ -119,8 +119,8 @@ In place of the entry it had."
 (defun agent-workspace-remote-trust (project name)
   "Trust the machine NAME of PROJECT's crew.json, once you say yes.
 Interactively, one of the current project's that you don't trust yet, or
-whose entry changed since.  Jobs of PROJECT, its main checkout, and of its
-worktrees may then run there:
+whose entry changed since.  Jobs and agents of PROJECT, its main checkout,
+and of its worktrees may then run there:
 
   agent-workspace-remote run --on heavy -- make test"
   (interactive
@@ -177,11 +177,11 @@ the same answer share a question."
                   (agent-workspace-question-open
                    project (agent-workspace-remote--trust-text project machine)
                    (list (list :label agent-workspace-remote--trust-yes
-                               :help "Jobs of this project may run there, until its entry changes"
+                               :help "Jobs and agents of this project may run there, until its entry changes"
                                :do (lambda (done)
                                      (agent-workspace-remote--trust project machine)
                                      (funcall done nil)))
-                         (list :label "Refuse" :help "The job fails; the next one asks again"
+                         (list :label "Refuse" :help "What waits for it fails; the next one asks again"
                                :do (lambda (done) (funcall done nil))))
                    :short "a new machine"
                    :stands (lambda (_issue) (agent-workspace-remote--asked-stands-p asked)))

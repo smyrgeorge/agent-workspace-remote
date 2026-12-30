@@ -46,7 +46,8 @@
 ;;   check PROJECT-DIR NAME
 ;;        What to check: the commands the project needs, on a line; then its
 ;;        machines, or NAME alone if it isn't empty, a line each: its name,
-;;        its host, and "trusted" or "not-trusted".  It asks you nothing.
+;;        its host, "trusted" or "not-trusted", and the programs that the
+;;        project's agents need on it.  It asks you nothing.
 ;;   copies PROJECT-DIR LABEL
 ;;        The machines with LABEL, all if it's empty, a line each as `check'
 ;;        has them.  It asks you nothing.
@@ -68,6 +69,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'agent-workspace-remote)
+(require 'agent-workspace-remote-agents)
 (require 'agent-workspace-remote-crew)
 (require 'agent-workspace-remote-machines)
 (require 'agent-workspace-remote-trust)
@@ -165,7 +167,9 @@ NAME empty: of each."
       (agent-workspace-remote--request-fail "%s" (agent-workspace-remote--not-listed project machines name)))
     (apply #'agent-workspace-remote--write dir "reply" "ok"
            (string-join (agent-workspace-remote--needs project) " ")
-           (agent-workspace-remote--machine-lines project checked))
+           (cl-mapcar (lambda (line machine)
+                        (string-join (cons line (agent-workspace-remote--agent-programs project machine)) " "))
+                      (agent-workspace-remote--machine-lines project checked) checked))
     t))
 
 (defun agent-workspace-remote--not-listed (project machines name)

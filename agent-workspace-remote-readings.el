@@ -192,6 +192,31 @@ A list; MACHINE nil: on this computer."
           (list "--project" (directory-file-name project))
           (when machine (list "--machine" (plist-get machine :name)))))
 
+(defun agent-workspace-remote--call (project command then)
+  "Run COMMAND, a list, in PROJECT, and return its process.
+THEN is called once it ended, with its status, its output and what it said
+on stderr."
+  (let* ((default-directory project)
+         (process-environment (agent-workspace-remote--environment))
+         (out (generate-new-buffer " *agent-workspace-remote*" t))
+         (err (generate-new-buffer " *agent-workspace-remote*" t))
+         (left 2)
+         (process nil)
+         (ended (lambda (&rest _)
+                  ;; Both: the last of either may come after the other's end.
+                  (when (zerop (cl-decf left))
+                    (cl-flet ((text (buffer) (with-current-buffer buffer (prog1 (buffer-string) (kill-buffer)))))
+                      (let ((out (text out)) (err (text err)))
+                        (funcall then (process-exit-status process) out err))))))
+         (errors (make-pipe-process :name "agent-workspace-remote stderr" :buffer err :noquery t
+                                    :coding 'utf-8-unix :sentinel ended)))
+    (setq process (make-process
+                   :name "agent-workspace-remote" :command command
+                   :connection-type 'pipe :coding 'utf-8-unix :noquery t
+                   :buffer out :stderr errors :sentinel ended))
+    (process-send-eof process)
+    process))
+
 (defun agent-workspace-remote--row-start (project row now)
   "Start the process that says what ROW's machine of PROJECT is doing, at NOW."
   (let ((default-directory project)

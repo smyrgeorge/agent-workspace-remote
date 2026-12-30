@@ -1,0 +1,155 @@
+;;; agent-workspace-remote-test-crew.el --- For the tests: a crew whose agents run on a machine  -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; A crew of Agent workspace's with real sessions of `agent-shell', whose
+;; builder runs on the machine buildbox: a container (…-test-machine.el),
+;; where its program is a small agent, a script for sh that speaks ACP.
+;; What a prompt says is what it does:
+;;
+;;   "sh: COMMAND"     runs COMMAND in its folder, and answers with its output
+;;   "later: COMMAND"  answers, then 3 seconds later, with no prompt, runs
+;;                     COMMAND, as an agent woken by a command it left running
+;;   else              answers "ok"
+;;
+;; COMMAND has no double quote and no backslash: the script reads no JSON.
+
+;;; Code:
+
+(require 'agent-workspace-remote-test-helper)
+(require 'agent-workspace-remote-test-machine)
+(require 'agent-workspace-remote-test-emacs)
+(require 'agent-workspace-remote-test-run)
+(require 'agent-shell)
+(require 'agent-shell-mock-agent)
+(require 'agent-workspace-parts)
+(require 'agent-workspace-remote-agents)
+(require 'agent-workspace-remote-trust)
+
+(defconst agent-workspace-remote-test-crew--program "/home/builder/small-agent"
+  "The agent's program on the machine: none here has that path.")
+
+(defconst agent-workspace-remote-test-crew--script
+  "#!/bin/sh
+say() { printf '%s\\n' \"{\\\"jsonrpc\\\":\\\"2.0\\\",$1}\"; }
+update() { say \"\\\"method\\\":\\\"session/update\\\",\\\"params\\\":{\\\"sessionId\\\":\\\"s1\\\",\\\"update\\\":{$1}}\"; }
+answer() { say \"\\\"id\\\":$id,\\\"result\\\":$1\"; }
+chunk() { update \"\\\"sessionUpdate\\\":\\\"agent_message_chunk\\\",\\\"content\\\":{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"$1\\\"}\"; }
+run() { chunk \"[$(sh -c \"$1\" 2>&1 </dev/null | tr '\\n\\\"\\\\\\\\' ' ..')]\"; }
+while IFS= read -r line; do
+  id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')
+  case $line in
+    *'\"method\":\"initialize\"'*) answer '{\"protocolVersion\":1,\"agentCapabilities\":{},\"authMethods\":[]}' ;;
+    *'\"method\":\"session/new\"'*)
+      if [ -e \"$HOME/signed-out\" ]; then
+        say \"\\\"id\\\":$id,\\\"error\\\":{\\\"code\\\":-32000,\\\"message\\\":\\\"Authentication required\\\"}\"
+      else
+        answer '{\"sessionId\":\"s1\"}'
+      fi ;;
+    *'\"method\":\"session/prompt\"'*)
+      printf '%s\\n' \"$line\" >>\"$HOME/prompts\"
+      command=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"text\":\"\\(sh\\|later\\): \\([^\"]*\\)\".*/\\1 \\2/p')
+      case $command in
+        sh*) run \"${command#sh }\"; answer '{\"stopReason\":\"end_turn\"}' ;;
+        later*)
+          answer '{\"stopReason\":\"end_turn\"}'
+          sleep 3
+          run \"${command#later }\"
+          update '\"sessionUpdate\":\"usage_update\",\"used\":1,\"size\":2,\"_meta\":{\"_claude/origin\":{\"kind\":\"task-notification\"}}' ;;
+        *) chunk ok; answer '{\"stopReason\":\"end_turn\"}' ;;
+      esac ;;
+    *) [ -z \"$id\" ] || case $line in *'\"method\"'*) answer '{}' ;; esac ;;
+  esac
+done
+"
+  "The agent, a script for sh.")
+
+(defvar agent-workspace-remote-test-crew--machine nil "The machine, while a test runs.")
+
+(defun agent-workspace-remote-test-crew--install (machine)
+  "Put the agent's program on MACHINE."
+  (let ((file (make-temp-file "small-agent")))
+    (write-region agent-workspace-remote-test-crew--script nil file nil 'silent)
+    (set-file-modes file #o755)
+    (agent-workspace-remote-test-machine-docker
+     "cp" file (concat (plist-get machine :id) ":" agent-workspace-remote-test-crew--program))
+    (delete-file file)))
+
+(defun agent-workspace-remote-test-crew--project ()
+  "A new project on main, whose builder runs on a machine with the label heavy.
+It lists buildbox, which isn't trusted yet."
+  (let ((project (agent-workspace-remote-test-project '(:buildbox (:host "buildbox" :labels ["heavy"])))))
+    (agent-workspace-remote-test-run--write
+     project
+     "one" "one\n"
+     ".gitignore" ".agent-shell/\n"
+     ".agent-workspace/roles/builder.md"
+     "---\ndescription: builds\nlabels: build\nkind: small\nruns-on: heavy\n---\nYou build things.\n")
+    (dolist (args '(("config" "user.name" "Somebody") ("config" "user.email" "somebody@example.com")
+                    ("add" ".") ("commit" "--quiet" "-m" "The crew") ("branch" "-M" "main")))
+      (apply #'agent-workspace-remote-test-run--git project args))
+    project))
+
+(defmacro agent-workspace-remote-test-crew (&rest body)
+  "Run BODY with a crew in `project', its builders on a `machine' of its own.
+Its machine is trusted, unless BODY starts with :not-trusted."
+  (declare (indent 0) (debug t))
+  (let ((not-trusted (eq (car body) :not-trusted)))
+    `(agent-workspace-remote-test-with-machine machine
+       (agent-workspace-remote-test-crew--install machine)
+       (let* ((agent-workspace-remote-test-crew--machine machine)
+              (project (agent-workspace-remote-test-crew--project))
+              (default-directory project)
+              (process-environment
+               (append (list "ANTHROPIC_API_KEY=a key")
+                       (agent-workspace-remote-test-environment (agent-workspace-remote-test-machine-path machine))))
+              (agent-shell-mock-agent-acp-command (list agent-workspace-remote-test-crew--program))
+              (agent-workspace-kinds
+               '((small :config agent-shell-mock-agent-make-agent-config :claude-code t)))
+              (agent-workspace-kind 'small)
+              (agent-workspace-loop nil)
+              (agent-workspace-remote--trust-file (make-temp-file "trusted")))
+         (delete-file agent-workspace-remote--trust-file)
+         ,(unless not-trusted '(agent-workspace-remote-test-trust project "buildbox"))
+         (unwind-protect (progn ,@(if not-trusted (cdr body) body))
+           (agent-workspace-close-all))))))
+
+(defun agent-workspace-remote-test-crew--in (agent &rest states)
+  "Wait for AGENT to be in one of STATES, and return that."
+  (condition-case nil
+      (agent-workspace-remote-test-wait
+       (lambda () (car (memq (agent-workspace-agent-state agent) states))) "its state")
+    (ert-test-failed
+     (ert-fail (list "not in its state" (agent-workspace-agent-state agent) (agent-workspace-agent-error agent)
+                     (agent-workspace-remote-test-crew--session agent))))))
+
+(defun agent-workspace-remote-test-crew--new (name)
+  "A new builder NAME, once its session is ready."
+  (let ((agent (agent-workspace-create :role "builder" :name name)))
+    (agent-workspace-remote-test-crew--in agent 'desk 'stuck)
+    agent))
+
+(defun agent-workspace-remote-test-crew--session (agent)
+  "The text of AGENT's session."
+  (let ((buffer (agent-workspace-agent-buffer agent)))
+    (if (buffer-live-p buffer)
+        (with-current-buffer buffer (buffer-substring-no-properties (point-min) (point-max)))
+      "")))
+
+(defun agent-workspace-remote-test-crew--prompt (agent text)
+  "Send AGENT the prompt TEXT; the state it's in once the turn is over."
+  (agent-workspace-send agent text :submit t)
+  (agent-workspace-remote-test-crew--in agent 'working 'stuck)
+  (agent-workspace-remote-test-crew--in agent 'done 'desk 'stuck 'hand))
+
+(defun agent-workspace-remote-test-crew--here (agent script)
+  "The output of SCRIPT run by sh in AGENT's worktree here."
+  (agent-workspace-remote-test-machine-call "sh" "-c" (concat "cd \"$1\" || exit 1\n" script) "sh"
+                                            (agent-workspace-agent-worktree agent)))
+
+(defun agent-workspace-remote-test-crew--there (script)
+  "The output of SCRIPT run by sh on the machine, as its user."
+  (agent-workspace-remote-test-run--on-machine agent-workspace-remote-test-crew--machine script))
+
+(provide 'agent-workspace-remote-test-crew)
+;;; agent-workspace-remote-test-crew.el ends here

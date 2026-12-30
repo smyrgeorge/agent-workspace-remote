@@ -626,27 +626,11 @@ In their pane on a crew's stage.")
   "Run the command's OPERATION on JOB of PROJECT's, and go on.
 THEN is called once it ended, with its status, its output and what it said
 on stderr."
-  (let* ((default-directory project)
-         (process-environment (agent-workspace-remote--environment))
-         (out (generate-new-buffer " *agent-workspace-remote*" t))
-         (err (generate-new-buffer " *agent-workspace-remote*" t))
-         (left 2)
-         (process nil)
-         (ended (lambda (&rest _)
-                  ;; Both: the last of either may come after the other's end.
-                  (when (zerop (cl-decf left))
-                    (cl-flet ((text (buffer) (with-current-buffer buffer (prog1 (buffer-string) (kill-buffer)))))
-                      (let ((out (text out)) (err (text err)))
-                        (funcall then (process-exit-status process) out err))))))
-         (errors (make-pipe-process :name "agent-workspace-remote stderr" :buffer err :noquery t
-                                    :coding 'utf-8-unix :sentinel ended)))
-    (setq process (make-process
-                   :name (concat "agent-workspace-remote " operation)
-                   :command (agent-workspace-remote--command
-                             operation project (plist-get (car (plist-get job :rows)) :machine) (plist-get job :id))
-                   :connection-type 'pipe :coding 'utf-8-unix :noquery t
-                   :buffer out :stderr errors :sentinel ended))
-    (process-send-eof process)))
+  (agent-workspace-remote--call
+   project
+   (agent-workspace-remote--command
+    operation project (plist-get (car (plist-get job :rows)) :machine) (plist-get job :id))
+   then))
 
 (defun agent-workspace-remote--said (err)
   "The last thing the command said in ERR, its stderr, without its name."

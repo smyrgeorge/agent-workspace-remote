@@ -100,6 +100,8 @@ asks again when anything in the machine's entry changes. Until you say yes, noth
   `Refuse` ends it with status 125, and the next job asks again.
 - **With no crew open,** the job ends with status 125. Run `M-x agent-workspace-remote-trust` in the project, then the
   job again.
+- **For agents too:** an agent whose role [runs on a machine](crew-agents.md) asks the same question, and one answer
+  counts for both.
 - **For one project:** trusting `buildbox` in a project says nothing of another's. A project's worktrees share its
   trust.
 - **No shell command trusts a machine,** as an agent could run it.
@@ -126,7 +128,8 @@ farm: can't be reached over SSH
   ssh: connect to host farm port 22: Connection timed out
 ```
 
-- **What a machine needs:** `sh`, `rsync`, `ps`, and the commands in `needs`. They're looked for in the `PATH` that a
+- **What a machine needs:** `sh`, `rsync`, `ps`, and the commands in `needs`. For the roles that
+  [run on one of its labels](crew-agents.md), `git` and their agents' programs too. They're looked for in the `PATH` that a
   job has there, often shorter than in a terminal ([its `PATH`](run.md)).
 - **It only reports:** it changes nothing on the machine. Installing what's missing is yours to do.
 - **Only machines you trust** are connected to. It names the others, and doesn't ask you about them.

@@ -1,0 +1,78 @@
+# A crew's agents on another machine
+
+```markdown
+---
+description: builds the features
+labels: build
+runs-on: heavy
+---
+```
+
+An agent whose [role](https://github.com/smyrgeorge/agent-workspace/blob/main/docs/roles.md#on-another-machine) has a
+`runs-on` works on the first of [the project's machines](machines.md) with that label that's reached. Its session, its
+issue and the crew stay in your Emacs. Its worktree goes to the machine before each of its turns, and its work is back
+here once the turn is over.
+
+## Setting it up
+
+1. **Install the agent's program on the machine:** the one that Emacs runs here, such as `claude-agent-acp`, with what
+   it needs. It has to be in the `PATH` that `ssh HOST COMMAND` has there, often shorter than in a terminal.
+2. **Sign in there once,** in a terminal on the machine, with the agent's own program. No key, token or credentials file
+   of yours is ever sent there.
+3. **List the machine** in the project's `crew.json`, with a label ([The list](machines.md#the-list)), and trust it:
+   `M-x agent-workspace-remote-trust`.
+4. **Add `runs-on: LABEL`** to the role's file.
+5. **See what the machine lacks:** `agent-workspace-remote check` looks for `git` and the program of each role that runs
+   there too.
+
+Your Emacs's server has to run (`M-x server-start`), as for [a job](run.md). An `agent-workspace-agent-runs-on-function`
+set before the package is loaded is kept.
+
+## As it starts
+
+- **You're asked once** whether you trust a machine that you don't yet, in the crew's Activity panel. Trusting it for
+  jobs is trusting it for agents. The agent waits for your answer.
+- **It never runs here instead.** No machine with the label, none reached, or one that you refused: the agent is stuck,
+  and says why. Wake it to try again.
+- **What it has of yours:** its worktree, the project's main branch and the crew's skills. Of your environment, only the
+  names it goes by in the crew. `agent-workspace`, `bd` and `agent-ui` there run on your computer, if they're [what an
+  agent may ask for](crew-commands.md).
+- **Not signed in there,** it says so in its session, and on which machine.
+
+## Its files
+
+One side has the files at a time ([An agent's worktree](worktree.md)):
+
+- **Before a turn** they go to the machine, and then the agent gets the prompt, whether you typed it or the crew sent
+  it. A branch opened here since its last turn is the one it's on.
+- **After a turn** its commits and uncommitted changes are here before Emacs shows the turn as over. So are those of a
+  turn that it started by itself, woken by a command it had left running.
+- **During a turn,** don't change its worktree here: its work can't come back over your change. A prompt steered into
+  the turn syncs nothing.
+- **At [`finish`](crew-commands.md)** its work comes back first, so whoever has the issue next finds it.
+
+## When a sync fails
+
+Its session says why, and no work is lost:
+
+- **Before a turn,** the agent didn't get your prompt. See to what it says, a merge under way in the worktree here for
+  example, and send the prompt again.
+- **After a turn,** the turn ends with that error, and the work stays on the machine. Your next prompt, or the agent's
+  next start, brings it back first. So does `agent-workspace-remote bring` in the worktree.
+- **When both sides changed,** nothing is overwritten: it names the files that changed here. Undo or stash them, then
+  send the next prompt.
+
+## Stopping it
+
+Asleep, gone home, started again, or Emacs quitting: the agent is stopped on the machine too, with everything it
+started. What a turn that's cut off had done stays there, and comes back as the agent's next session starts.
+
+## What it can't do yet
+
+- **A path in what it says is one on the machine:** it doesn't open here as a link. The project's main checkout isn't
+  there, only its branch.
+- **A command that it leaves running in the background** isn't noticed: the crew sees the agent as free.
+- **Nothing limits how many agents a machine has.** They don't count in its `max_jobs`.
+- **Its role's other repositories** aren't sent.
+- **A connection lost for more than 5 minutes** ends its session ([If the connection
+  drops](agent.md#if-the-connection-drops)).

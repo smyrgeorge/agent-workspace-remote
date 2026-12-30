@@ -7,9 +7,14 @@
 
 ;;; Code:
 
+(defvar agent-shell-anthropic-claude-acp-command)
+(defvar agent-shell-openai-codex-acp-command)
+(defvar agent-shell-opencode-acp-command)
+
 (require 'agent-workspace-remote-test-helper)
 (require 'agent-workspace-remote-test-machine)
 (require 'agent-workspace-remote-test-emacs)
+(require 'agent-workspace-remote-test-run)
 
 (ert-deftest agent-workspace-remote-check/a-machine-ready ()
   "A machine with all it needs: its system, processors and memory; 0."
@@ -34,6 +39,25 @@ The check leaves the machine's home folder as it was."
             (should (string-match-p "\\`buildbox: something is missing\n\\(.*\n\\)+  missing     rsync, no-such-command, g\\+\\+\n\\'"
                                     (plist-get run :out))))
           (should (equal (home) before)))))))
+
+(ert-deftest agent-workspace-remote-check/an-agents-program ()
+  "The program of the agents whose role runs on a label of the machine is named.
+Not that of a role that runs here, or on another label."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (project (agent-workspace-remote-test-buildbox-project))
+         (agent-shell-openai-codex-acp-command '("no-codex" "--acp"))
+         (agent-shell-opencode-acp-command '("no-opencode" "acp"))
+         (agent-shell-anthropic-claude-acp-command '("no-claude")))
+    (cl-flet ((role (name kind &optional on)
+                (agent-workspace-remote-test-run--write
+                 project (format ".agent-workspace/roles/%s.md" name)
+                 (format "---\ndescription: x\nkind: %s\n%s---\nWork.\n" kind (if on (format "runs-on: %s\n" on) "")))))
+      (role "builder" "codex" "heavy")
+      (role "tester" "opencode" "light")
+      (role "reviewer" "claude-code")
+      (let ((run (agent-workspace-remote-test-command-on machine project "check")))
+        (agent-workspace-remote-test-ends run 1)
+        (should (string-search "\n  missing     no-codex\n" (plist-get run :out)))))))
 
 (ert-deftest agent-workspace-remote-check/each-machine ()
   "All of the project's machines, only those trusted connected to.

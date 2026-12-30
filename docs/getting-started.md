@@ -47,7 +47,7 @@ With Doom Emacs, in `packages.el`:
 ```
 
 This loads Agent workspace too, adds [the machines' pane](machines-pane.md) to its app, a bar on the stage, opened
-with `H`, and has [a flow's `runs-on`](flows.md) run by it. The shell command asks your Emacs which machine to use, so its
+with `H`, and has the `runs-on` of [a flow](flows.md) and of [a role](crew-agents.md) run by it. The shell command asks your Emacs which machine to use, so its
 server has to run: `M-x server-start`, or `(server-start)` in your configuration.
 
 ## The command
@@ -59,3 +59,4 @@ server has to run: `M-x server-start`, or `(server-start)` in your configuration
 4. Run a command there with `bin/agent-workspace-remote run`:
    [Running a command on another machine](run.md).
 5. Press `H` in the crew's app to see the machine and the jobs on it: [The machines' pane](machines-pane.md).
+6. Have a role's agents work there: [A crew's agents on another machine](crew-agents.md).
