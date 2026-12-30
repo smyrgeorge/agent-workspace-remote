@@ -18,6 +18,7 @@ cd \"${0%/*}\" || exit 99
 echo \"$*\" >>runs
 case $1 in
   agent)
+    if [ -e deaf ]; then exec <&-; : >input-ended; exec cat say; fi
     # A command in the background reads nothing by itself.
     exec 3<&0
     { cat <&3 >>got; : >input-ended; } &
@@ -40,6 +41,7 @@ exit \"$status\"
 
 (defvar agent-workspace-remote-turns-tests--dir nil "The stand-in's folder, while a test runs.")
 (defvar agent-workspace-remote-turns-tests--process nil "The Emacs between, while a test runs.")
+(defvar agent-workspace-remote-turns-tests--deaf nil "Non-nil for an agent that closes its input as it starts.")
 (defvar agent-workspace-remote-turns-tests--say nil "What writes for the agent, while a test runs.")
 
 (defun agent-workspace-remote-turns-tests--file (name)
@@ -126,6 +128,8 @@ exit \"$status\"
      (agent-workspace-remote-turns-tests--put "remote" agent-workspace-remote-turns-tests--stand-in)
      (set-file-modes (agent-workspace-remote-turns-tests--file "remote") #o755)
      (agent-workspace-remote-turns-tests--put "status" "0")
+     (when agent-workspace-remote-turns-tests--deaf
+       (agent-workspace-remote-turns-tests--put "deaf"))
      (call-process "mkfifo" nil nil nil (agent-workspace-remote-turns-tests--file "say"))
      (let* ((agent-workspace-remote-turns-tests--process
              (make-process
@@ -336,6 +340,18 @@ Not while a tool of it runs."
     (agent-workspace-remote-test-wait
      (lambda () (file-exists-p (agent-workspace-remote-turns-tests--file "input-ended"))) "the end")
     (agent-workspace-remote-turns-tests--got "last")))
+
+(ert-deftest agent-workspace-remote-turns/the-agent-reads-no-more ()
+  "The agent ends as it's given a prompt: its work is brought back all the same."
+  (let ((agent-workspace-remote-turns-tests--deaf t))
+    (agent-workspace-remote-turns-tests--with 60
+      (agent-workspace-remote-test-wait
+       (lambda () (file-exists-p (agent-workspace-remote-turns-tests--file "input-ended"))) "its input closed")
+      (agent-workspace-remote-turns-tests--emacs (agent-workspace-remote-turns-tests--prompt 1))
+      (agent-workspace-remote-test-wait
+       (lambda () (not (process-live-p agent-workspace-remote-turns-tests--process))) "its end")
+      (agent-workspace-remote-turns-tests--synced "send" "bring")
+      (should (= (process-exit-status agent-workspace-remote-turns-tests--process) 255)))))
 
 (provide 'agent-workspace-remote-turns-tests)
 

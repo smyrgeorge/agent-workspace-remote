@@ -30,7 +30,7 @@
 ;; the agent's program, it lives as long as the agent, and it never makes
 ;; yours wait.
 ;;
-;;   sh -c 'exec "$@" 6<&0 7>&2 </dev/null' sh
+;;   sh -c 'trap "" PIPE; exec "$@" 6<&0 7>&2 </dev/null' sh
 ;;      EMACS -Q --batch -l agent-workspace-remote-turns.el
 ;;      -f agent-workspace-remote-turns --
 ;;      PROGRAM MACHINE FOLDER PROJECT TURN-END QUIET ENV... -- COMMAND ARG...
@@ -41,7 +41,8 @@
 ;; `agent-workspace-remote-turns--quiet'.  ENV: the variables COMMAND gets.
 ;; What it reads is on the descriptor 6, as an Emacs without a window reads
 ;; its own input only a line at a time, everything else waiting; 7 is where
-;; errors go.
+;; errors go.  Without PIPE ignored, an agent that ends as it's written to
+;; would end this Emacs too, which doesn't ignore it without a window.
 ;;
 ;; The two speak ACP: JSON, a message on each line.  It goes through as it
 ;; came, but for what's said when a sync fails:
@@ -141,7 +142,11 @@ parts: they're joined once."
 (defun agent-workspace-remote-turns--to-agent (line)
   "Send LINE to the agent, if it still runs."
   (when (process-live-p agent-workspace-remote-turns--agent)
-    (ignore-errors (process-send-string agent-workspace-remote-turns--agent (concat line "\n")))))
+    (condition-case why
+        (process-send-string agent-workspace-remote-turns--agent (concat line "\n"))
+      ;; It may end as it's written to: its sentinel says so.
+      (error (when (process-live-p agent-workspace-remote-turns--agent)
+               (message "The agent didn't get a message: %s" (error-message-string why)))))))
 
 (defun agent-workspace-remote-turns--fail (id why)
   "Answer Emacs's request ID with the error WHY, as JSON-RPC's internal one."
@@ -179,10 +184,12 @@ What the agent sent first: it may end the turn that a prompt waits for."
 The agent hasn't got that one, so it's cancelled here: the sync is stopped."
   (when-let* ((id (plist-get agent-workspace-remote-turns--syncing :prompt))
               ((stringp line))
-              ((equal (plist-get (agent-workspace-remote-turns--read line) :method) "session/cancel")))
+              ((equal (plist-get (agent-workspace-remote-turns--read line) :method) "session/cancel"))
+              (process (plist-get agent-workspace-remote-turns--syncing :process)))
     (plist-put agent-workspace-remote-turns--syncing :cancelled t)
-    ;; With all that it started: it leads a group of its own.
-    (ignore-errors (signal-process (- (process-id (plist-get agent-workspace-remote-turns--syncing :process))) 'TERM))
+    (when (process-live-p process)
+      ;; With all that it started: it leads a group of its own.
+      (signal-process (- (process-id process)) 'TERM))
     id))
 
 (defun agent-workspace-remote-turns--here (line)
@@ -379,7 +386,8 @@ said as the agent's own words are."
 With its status."
   (let ((end (lambda (&optional why)
                (when why (message "%s" why))
-               (kill-emacs (process-exit-status agent-workspace-remote-turns--agent)))))
+               ;; 256 is Emacs's own, of one that it couldn't write to: 0 to a shell.
+               (kill-emacs (min 255 (process-exit-status agent-workspace-remote-turns--agent))))))
     (if (or agent-workspace-remote-turns--prompts agent-workspace-remote-turns--own)
         (agent-workspace-remote-turns--after end)
       (funcall end))))

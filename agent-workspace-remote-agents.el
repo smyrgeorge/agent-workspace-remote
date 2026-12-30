@@ -119,7 +119,9 @@ A list, the agent's own command to be added at its end.  PROGRAM runs it
 on MACHINE in WORKTREE, of PROJECT, asking the Emacs of SERVER
 \(\"EMACS_SOCKET_NAME=FILE\").  END-KEY, QUIET and VARIABLES: see
 agent-workspace-remote-turns.el."
-  (append (list "env" server "sh" "-c" "exec \"$@\" 6<&0 7>&2 </dev/null" "sh"
+  ;; Without the trap, an agent that ends as it's written to would end this
+  ;; Emacs too, its work not brought back.
+  (append (list "env" server "sh" "-c" "trap '' PIPE; exec \"$@\" 6<&0 7>&2 </dev/null" "sh"
                 (expand-file-name invocation-name invocation-directory) "-Q" "--batch"
                 "--eval" "(setq native-comp-jit-compilation nil load-prefer-newer t)"
                 "-l" (locate-library "agent-workspace-remote-turns")
