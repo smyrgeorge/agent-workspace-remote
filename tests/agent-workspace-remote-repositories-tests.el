@@ -223,6 +223,53 @@ stay as the command has them."
           (should-not (file-exists-p cut))
           (should (equal (agent-workspace-remote-test-crew--in-repository ada "ui" "cat more") "more")))))))
 
+(ert-deftest agent-workspace-remote-repositories/work-in-a-half-handed-back ()
+  "Work done in a worktree that's only half there, and its issue handed back:
+the worktree stays, here and there, until the next turn has set the work aside."
+  (agent-workspace-remote-test-crew
+    (agent-workspace-remote-test-crew-repositories
+      (let ((ssh (expand-file-name "ssh" bin))
+            (cut (expand-file-name "cut" bin)))
+        ;; The 4th sync's call from then on fails: the send's last one.
+        (write-region (format "#!/bin/sh\ncut=%s\ncase \" $* \" in *aw-remote-sync*)
+  if [ -e \"$cut\" ]; then
+    echo >>\"$cut\"
+    [ \"$(wc -l <\"$cut\")\" -ne 4 ] || { rm \"$cut\"; exit 255; }
+  fi ;;
+esac\nexec %s \"$@\"\n"
+                              (shell-quote-argument cut)
+                              (shell-quote-argument
+                               (expand-file-name "bin/ssh" (plist-get agent-workspace-remote-test-crew--machine :dir))))
+                      nil ssh nil 'silent)
+        (set-file-modes ssh #o755)
+        (let* ((ada (agent-workspace-remote-test-crew--new "ada"))
+               (_ (agent-workspace-remote-test-crew--give ada "build,ui,flow"))
+               (here (lambda (name) (directory-file-name (agent-workspace-repository-worktree ada name)))))
+          (agent-workspace-remote-test-crew--script
+           (concat "touch ~/worked; until [ -e ~/go ]; do sleep 0.1; done\n"
+                   "agent-workspace repository ui; echo \"status $?\"; cd \"$1\" && echo mine >precious"))
+          (agent-workspace-send ada (format "sh: sh ~/do %s" (funcall here "ui")) :submit t)
+          (agent-workspace-remote-test-wait
+           (lambda () (equal "yes" (agent-workspace-remote-test-crew--there "[ ! -e worked ] || echo yes"))) "it works")
+          (write-region "" nil cut nil 'silent)
+          (agent-workspace-remote-test-crew--there "touch go")
+          (should (eq (agent-workspace-remote-test-crew--in ada 'stuck 'done) 'stuck))
+          (should-not (file-exists-p cut))
+          (let ((session (agent-workspace-remote-test-crew--session ada)))
+            (should (string-search "status 125" session))
+            (should (string-match-p "work was done there since.*\n *precious" session)))
+          (should (equal (agent-workspace-remote--work-left ada) "buildbox"))
+          (agent-workspace-give ada nil)
+          (agent-workspace-remote-test-wait (lambda () (not (file-exists-p (funcall here "flow")))) "flow's tidied")
+          (should (file-exists-p (funcall here "ui")))
+          (should (eq (agent-workspace-remote-test-crew--prompt ada "sh: true") 'done))
+          (should (equal (agent-workspace-remote-repositories-tests--worktrees) '("ada" "ui")))
+          (should-not (agent-workspace-remote--work-left ada))
+          (should (equal (agent-workspace-remote-test-crew--there
+                          (concat "cd .cache/agent-workspace-remote/clones/ui-*/git &&"
+                                  " git show \"$(git for-each-ref --format='%(refname)' refs/agent-workspace-remote-old):precious\""))
+                         "mine")))))))
+
 ;; ====== THE COMMAND ======
 
 (ert-deftest agent-workspace-remote-repositories/others ()

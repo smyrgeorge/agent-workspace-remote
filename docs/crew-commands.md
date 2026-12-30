@@ -35,7 +35,8 @@ aren't committed, and names it, as on your computer.
 **`repository` sends the worktree it makes** before it ends: the agent goes on in it at once. If it can't be sent, the
 command says so and ends with 125. Run it again, or go on: it's sent before the agent's next turn. Work done meanwhile
 in a worktree that's only half there doesn't come back, and `finish` is refused for it: run `repository` again, which
-[keeps that work in a commit](worktree.md#a-sync-thats-cut-off) on the machine and names it.
+[keeps that work in a commit](worktree.md#a-sync-thats-cut-off) on the machine and names it. The agent's next turn does
+too, and the worktree here stays until then, though the issue was handed back.
 
 **In what these operations say,** the agent's worktrees are at their paths on the machine.
 

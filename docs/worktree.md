@@ -89,7 +89,8 @@ Run it again. The side that had the files is as it was, whatever cut it: Ctrl-C,
 computer switched off.
 
 - **`send`:** nothing here changes, at any time. The worktree there may be half made: don't work in it until `send` has
-  ended. What was done in it all the same isn't lost: the next `send` keeps it in a commit there, and says which.
+  ended. What was done in it all the same isn't lost: the next `send` keeps it in a commit there, and says which. So
+  does the one that removes it, once the worktree here is gone.
 - **`bring`:** nothing there changes. Here, all of it comes to a folder of git's first, then each file takes its place in
   one step. Cut off between two of them, `send` is refused until `bring` has ended.
 - **One at a time** for a worktree. Those of other worktrees run meanwhile, of the same project too.
@@ -113,7 +114,8 @@ worktree for each of its worktrees that went there. A job's [copy](run.md#the-fo
 from it.
 
 - **Once the worktree here is gone,** the next `send` or job to that machine removes its worktree there. One with work
-  that isn't back is kept, and said. The clone goes once the project itself is gone.
+  that isn't back is kept, and said. Of one that's only half made, what's in it is kept in a commit in the clone. The
+  clone goes once the project itself is gone.
 - **[`machines --copies`](machines.md#the-copies-on-them)** lists them, with their size.
 
 ## Exit status

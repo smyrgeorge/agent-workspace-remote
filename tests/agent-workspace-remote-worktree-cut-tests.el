@@ -13,6 +13,7 @@
 (require 'agent-workspace-remote-test-emacs)
 (require 'agent-workspace-remote-test-run)
 (require 'agent-workspace-remote-test-worktree)
+(require 'agent-workspace-remote-work)
 
 ;; The command's process is known by its lock in the worktree's git folder.
 (defconst agent-workspace-remote-worktree-cut-tests--program
@@ -151,8 +152,8 @@ that cuts a send of it off at a call, and one that runs a script in it there."
          (call (lambda (&rest args)
                  (apply #'agent-workspace-remote-test-worktree--call machine dir (append args '("--other"))))))
     (funcall function dir call
-             (lambda (what)
-               (agent-workspace-remote-worktree-cut-tests--cut programs dir what 1 nil "send" "--other" "--machine" "buildbox"))
+             (lambda (what &optional at during)
+               (agent-workspace-remote-worktree-cut-tests--cut programs dir what (or at 1) during "send" "--other" "--machine" "buildbox"))
              (lambda (script)
                ;; Other tests' worktrees are there too, of the same name.
                (agent-workspace-remote-test-run--on-machine
@@ -179,6 +180,10 @@ Work done there all the same is refused, and kept there by the next send."
        (funcall cut "^rsync .*--force")
        (dolist (args '(("bring") ("bring") ("bring" "--if-any")))
          (agent-workspace-remote-test-ends (apply call args) 0))
+       ;; Known again: `bring --if-any' doesn't look, as a send comes after it.
+       (should (equal (agent-workspace-remote--work-left-in dir) "buildbox"))
+       (agent-workspace-remote-test-ends (funcall call "bring") 0)
+       (should-not (agent-workspace-remote--work-left-in dir))
        (should (equal (funcall send) ""))
        ;; Work in what's half there.
        (agent-workspace-remote-test-ends (funcall call "bring") 0)
@@ -188,15 +193,85 @@ Work done there all the same is refused, and kept there by the next send."
        (dolist (_ '(1 2))
          (agent-workspace-remote-test-ends
           (funcall call "bring") 1
-          "the last send of .* was cut off, and work was done there since, .*:\n  new\n  two\n  (the commit: [0-9a-f]+)\n"))
+          "the last send of .* was cut off, and work was done there since, .*:\n  new\n  two\n  (the commit: [0-9a-f]+)\n")
+         (should (equal (agent-workspace-remote--work-left-in dir) "buildbox")))
        (agent-workspace-remote-test-ends (funcall call "bring" "--if-any") 0)
+       (should (equal (agent-workspace-remote--work-left-in dir) "buildbox"))
        (let ((said (funcall send)))
          (should (string-match "kept there in the commit \\([0-9a-f]+\\)$" said))
          (should (equal (funcall there (format "c=%s; git show $c:built $c:two $c:new; git log -1 --format=%%s $c^" (match-string 1 said)))
                         "built\nmine\nnew\nBuilt")))
        (funcall there "echo there >>one")
        (agent-workspace-remote-test-ends (funcall call "bring") 0)
+       (should-not (agent-workspace-remote--work-left-in dir))
        (funcall send)))))
+
+(ert-deftest agent-workspace-remote-worktree-cut/another-repository-ended ()
+  "A send of it cut off once the machine had it all, before it could say so.
+Nothing there is taken for work; and work done there after it comes back.
+Its first send, and one after a bring."
+  (agent-workspace-remote-worktree-cut-tests--other
+   (lambda (dir call cut there send)
+     (dolist (time '("first" "later"))
+       (dolist (args '(("bring" "--if-any") ("bring")))
+         (agent-workspace-remote-test-run--write dir "one" (format "%s %s\n" time args))
+         (funcall cut "^ssh .*aw-remote-sync" 3 t)
+         (dotimes (_ 2)
+           (agent-workspace-remote-test-ends (apply call args) 0))
+         (should-not (agent-workspace-remote--work-left-in dir)))
+       ;; With work there.
+       (agent-workspace-remote-test-run--write dir "one" (concat time " again\n"))
+       (funcall cut "^ssh .*aw-remote-sync" 3 t)
+       (funcall there (format "echo %s >built; git add built; git commit -qm Built; echo more >>one" time))
+       ;; Changed here too: it says so, and it's known that the work is there.
+       (agent-workspace-remote-test-run--write dir "mine" "mine\n")
+       (agent-workspace-remote-test-ends (funcall call "bring" "--agent") 1 ":\n  mine\n")
+       (should (equal (agent-workspace-remote--work-left-in dir) "buildbox"))
+       (delete-file (expand-file-name "mine" dir))
+       (agent-workspace-remote-test-ends (funcall call "bring") 0)
+       (should-not (agent-workspace-remote--work-left-in dir))
+       (should (equal (agent-workspace-remote-test-machine-call "sh" "-c" "cd \"$1\" && git log -1 --format=%s && cat built one" "sh" dir)
+                      (format "Built\n%s\n%s again\nmore" time time)))
+       (should (equal (funcall send) ""))
+       (agent-workspace-remote-test-ends (funcall call "bring") 0)))))
+
+(ert-deftest agent-workspace-remote-worktree-cut/another-repository-given-up ()
+  "Work in what's half there is given up as any is."
+  (agent-workspace-remote-worktree-cut-tests--other
+   (lambda (dir call cut there send)
+     (agent-workspace-remote-test-run--write dir "one" "here\n")
+     (funcall cut "^rsync .*--force")
+     (funcall there "echo new >new")
+     (agent-workspace-remote-test-ends (funcall call "bring") 1 "\n  new\n")
+     (agent-workspace-remote-test-ends (funcall call "give-up") 0 "given up: what buildbox has of ")
+     (should-not (agent-workspace-remote--work-left-in dir))
+     (agent-workspace-remote-test-ends (funcall call "bring") 0)
+     (should (equal (funcall send) "")))))
+
+(ert-deftest agent-workspace-remote-worktree-cut/another-repository-gone ()
+  "One that's half there and gone here: what was in it is kept there, and named."
+  (agent-workspace-remote-worktree-cut-tests--other
+   (lambda (dir _call cut there _send)
+     (agent-workspace-remote-test-run--write dir "one" "here\n")
+     (funcall cut "^rsync .*--force")
+     (funcall there "echo built >built; git add built; git commit -qm Built; echo new >new")
+     (let ((machine (agent-workspace-remote-test-machine))
+           (real (directory-file-name (file-truename dir)))
+           (at (string-trim (funcall there "pwd"))))
+       (delete-directory dir t)
+       (let* ((run (agent-workspace-remote-test-worktree--call
+                    machine (agent-workspace-remote-test-worktree--new "a" "a\n") "send" "--machine" "buildbox"))
+              (said (plist-get run :err)))
+         (agent-workspace-remote-test-ends run 0 "removed the copy of ")
+         (should (string-match (concat "the last send of " (regexp-quote real)
+                                       " was cut off\\. .* kept there in the commit \\([0-9a-f]+\\)$")
+                               said))
+         (let ((commit (match-string 1 said)))
+           (should (equal (agent-workspace-remote-test-run--on-machine
+                           machine (concat "[ ! -e \"$1\" ] && cd \"${1%/worktrees/*}/git\" && git gc -q --prune=now &&"
+                                           " git show \"$2:built\" \"$2:new\"")
+                           at commit)
+                          "built\nnew"))))))))
 
 (ert-deftest agent-workspace-remote-worktree-cut/another-repository-first ()
   "Its first send cut off: work in what's there isn't passed over."
@@ -209,11 +284,16 @@ Work done there all the same is refused, and kept there by the next send."
          ;; Before it's whole: so it's as never noted.
          (agent-workspace-remote-test-machine-call
           "sh" "-c" "cd \"$1\" && rm -rf \"$(git rev-parse --absolute-git-dir)/agent-workspace-remote/next\"" "sh" dir))
-       (agent-workspace-remote-test-ends (funcall call "bring") 0)
-       (funcall there "echo new >new")
-       (agent-workspace-remote-test-ends (funcall call "bring") 1 "\n  new\n")
        (if (string-prefix-p "^mv" cut-at)
-           (agent-workspace-remote-test-ends (funcall call "send" "--machine" "buildbox" "--bring") 1 "\n  new\n")
+           ;; All of it was there: what's done on top comes back.
+           (progn (funcall there "echo new >new")
+                  (agent-workspace-remote-test-ends (funcall call "bring") 0)
+                  (should (file-exists-p (expand-file-name "new" dir)))
+                  (should (equal (funcall send) "")))
+         (agent-workspace-remote-test-ends (funcall call "bring") 0)
+         (funcall there "echo new >new")
+         (agent-workspace-remote-test-ends (funcall call "bring") 1 "\n  new\n")
+         (should (equal (agent-workspace-remote--work-left-in dir) "buildbox"))
          (should (string-search "kept there in the commit" (funcall send))))))))
 
 ;; ====== WHAT ISN'T THE SYNC'S ======

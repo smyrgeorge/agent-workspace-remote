@@ -2891,6 +2891,10 @@ get_files() {  # --get's, from the copy into $folder. Status 1: they aren't all 
 #                            half made. Its machine, and how this side was, in
 #                            the lines of a state; of each since the last that
 #                            ended (worked_half)
+#   half                     a machine that may have work in what such a send
+#                            left there: from a bring on that didn't find out
+#                            that there's none, until one does, a send ends or
+#                            it's given up
 #   coming                   what's being put here, until it all is: a sync cut
 #                            off halfway leaves files that nobody changed here
 #                            (put_here)
@@ -3052,6 +3056,16 @@ clean() {  # it has no work that isn't back, as far as it's known there
   state_there "$keep/looked"
   cmp -s "$keep/looked" "$keep/state"
 }
+# aside: what's in a worktree that's only half sent, in a commit of its own on top
+# of those made in it, which is said.
+aside() {
+  mkdir -p "$work" && at=$(g rev-parse --absolute-git-dir) && cp -p "$at/index" "$work/index" || return 1
+  at=$(
+    GIT_INDEX_FILE=$work/index; export GIT_INDEX_FILE
+    g add -A >/dev/null 2>&1 && tree=$(g write-tree) && sync_commit -p "$(g rev-parse HEAD)" "$tree"
+  ) && git --git-dir="$objects" -c core.hooksPath=/dev/null \
+    update-ref "refs/agent-workspace-remote-old/$run.files/${copy##*/}" "$at" && printf '%s\n' "$at"
+}
 EOS
 }
 
@@ -3191,14 +3205,9 @@ release() {
       cant "the branch $name"
   done
 }
-# What was done here in a worktree that's only half sent, which this send writes
-# over: in a commit of its own, on top of those made here.
+# What was done here in a worktree that's only half sent, which this send writes over.
 set_aside() {
-  mkdir -p "$work" && at=$(g rev-parse --absolute-git-dir) && cp -p "$at/index" "$work/index" || cant "~/$copy"
-  at=$(
-    GIT_INDEX_FILE=$work/index; export GIT_INDEX_FILE
-    g add -A >/dev/null 2>&1 && tree=$(g write-tree) && sync_commit -p "$(g rev-parse HEAD)" "$tree"
-  ) && c update-ref "refs/agent-workspace-remote-old/$run.files" "$at" || cant "what was done in it can't be kept"
+  at=$(aside) || cant "what was done in it can't be kept"
   printf 'agent-workspace-remote: %s\n' "$folder: the last send to $machine was cut off, and work was done there since. It isn't in the files there now: it's kept there in the commit $at"
 }
 receive() {
@@ -3465,7 +3474,7 @@ note_sync() {
   { mkdir "$keep/next" && echo "$machine" >"$keep/next/machine" && echo "$1" >"$keep/next/owner" &&
     echo "$copy" >"$keep/next/copy" && { [ "$1" = here ] || [ -z "${starts:-}" ] || : >"$keep/next/unused"; } &&
     cp "$2" "$keep/next/here" && cp "$3" "$keep/next/there" && cp "$4" "$keep/next/left" && : >"$keep/next/whole" &&
-    rm -rf "${keep:?}/now" && mv "$keep/next" "$keep/now" && rm -f "$keep/sending"; } || fail "$keep can't be written"
+    rm -rf "${keep:?}/now" && mv "$keep/next" "$keep/now" && rm -f "$keep/sending" "$keep/half"; } || fail "$keep can't be written"
 }
 
 refuse() {  # refuse WHY NAMES WHAT-TO-DO: ends with 1, nothing changed on either side
@@ -3746,7 +3755,7 @@ send() {
   branch=$(field branch "$tmp/here") busy=$(field busy "$tmp/here")
   [ -z "$busy" ] || refuse "$folder has $busy under way, which can't be sent." "" "End it first."
   what_to_send
-  ! worked_half || aside=1
+  given_up || ! worked_half || aside=1
   # The branch the project's main checkout is on, as a crew has it.
   main_branch=$(git -C "$folder" worktree list --porcelain | awk '/^$/ { exit } sub(/^branch /, "")')
   [ -z "$main_branch" ] || main_commit=$(git -C "$folder" rev-parse -q --verify "$main_branch^{commit}") || main_branch=""
@@ -3919,7 +3928,7 @@ alone_there() {  # alone_there NOT-DONE: no agent runs in the worktree there any
 
 # has_left: the machine may have work of $folder that isn't back, or what a
 # bring that was cut off put here isn't whole.
-has_left() { [ -e "$keep/coming" ] || { [ -n "$(noted machine)" ] && [ "$(noted owner)" != here ]; }; }
+has_left() { [ -e "$keep/coming" ] || [ -e "$keep/half" ] || { [ -n "$(noted machine)" ] && [ "$(noted owner)" != here ]; }; }
 
 # given_up: what $machine has in $copy was given up, and nothing was sent there,
 # nor brought back from there, since. Work of other machines may be too.
@@ -3963,12 +3972,12 @@ give_up() {
   new_tmp
   run=${tmp##*.}
   folder_here
-  machine=$(noted machine)
+  machine=$(cat "$keep/half" 2>/dev/null) || machine=$(noted machine)
   if has_left; then
     note_given_up
     [ ! -d "$keep/got" ] || find "$keep/got" -type d -exec chmod u+rwx {} \;
     rm -rf "${keep:?}/got" "${keep:?}/coming"
-    { [ ! -d "$keep/now" ] || echo here >"$keep/now/owner"; } || fail "$keep can't be written"
+    all_here
     echo "$machine $copy" >"$tmp/given-up"
   elif [ -e "$keep/given-up" ]; then
     # Given up already: those that couldn't be told are told now.
@@ -4021,9 +4030,25 @@ exit 0
 EOS
 }
 
+all_here() {  # no machine has work of $folder: noted
+  { [ ! -d "$keep/now" ] || echo here >"$keep/now/owner"; } && rm -f "$keep/half" || fail "$keep can't be written"
+}
+
+# note_ended: a send that ended there, its answer lost, noted as it would have
+# been. It's the last one if the machine's record is this side as it was then.
+note_ended() {
+  local starts=""  # it had its turn: not `unused'
+  [ -s "$tmp/record" ] && ! cmp -s "$tmp/record" "$keep/now/there" && ! cmp -s "$tmp/there" "$keep/now/there" || return 0
+  awk '/^branch / { last = "" } { last = last $0 "\n" } END { printf "%s", last }' "$keep/sending" >"$tmp/sent-last"
+  # Another repository in it isn't sent.
+  grep -v '^file repository ' "$tmp/sent-last" | cmp -s - "$tmp/record" || return 0
+  : >"$tmp/none"
+  note_sync "$machine" "$tmp/sent-last" "$tmp/record" "$tmp/none"
+}
+
 bring() {
   local usage='agent-workspace-remote bring [--folder DIR] [--project DIR] [--others DIR]'
-  local project="" folder=. trusted="" if_any="" starts="" was head tree sync others="" other="" beside=()
+  local project="" folder=. trusted="" if_any="" starts="" was head tree sync others="" other="" sent="" beside=()
   while [ $# -gt 0 ]; do
     case $1 in --folder=*|--project=*|--others=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -4046,11 +4071,17 @@ bring() {
   run=${tmp##*.}
   folder_here
   machine=$(noted machine)
-  # Its first send may have been cut off, and the agent have worked in what's there.
-  [ -n "$machine" ] || [ -z "$other" ] || [ ! -e "$keep/sending" ] || machine=$(field machine "$keep/sending")
+  # Its last send may have been cut off, the first one there too, and the agent
+  # have worked in what's there.
+  if [ -n "$other" ] && [ -e "$keep/sending" ] && [ ! -e "$keep/coming" ]; then
+    sent=$(field machine "$keep/sending")
+    machine=${sent:-$machine}
+  fi
   # One of --others may not have been sent yet, made in this turn say.
   [ -z "$if_any$other" ] || { [ -n "$machine" ] && ! given_up; } || return 0
   [ -n "$machine" ] || fail "$folder wasn't sent to a machine: there's nothing to bring back"
+  # Until it's known that there's none: this may be refused, or the machine away.
+  [ -z "$sent" ] || echo "$machine" >"$keep/half" || fail "$keep can't be written"
   share_connection
   ask check "$project" "$machine"
   read -r machine host trusted _ <<<"$(tail -n +3 "$asked/reply")"
@@ -4068,24 +4099,32 @@ bring() {
       ! worked_half ||
         refuse "$machine: the last send of $folder was cut off, and work was done there since, in ~/$copy/files:" \
           "$(indented <"$tmp/worked")" \
-          "Send it again, an agent with agent-workspace repository ${folder##*/}: that keeps this work in a commit there, and names it."
+          "The next send keeps this work in a commit there, and names it: before the agent's next turn, or as it runs agent-workspace repository ${folder##*/}."
       if grep -q "^$run half\$" "$held" || [ ! -d "$keep/now" ] || [ "$(noted owner)" = here ]; then
-        [ ! -d "$keep/now" ] || echo here >"$keep/now/owner" || fail "$keep can't be written"
+        all_here
         return 0
       fi
     fi
     fail "$machine: the last send to it was cut off, or its worktree there is gone: the files are here. Send them again"
   fi
-  if [ ! -d "$keep/now" ]; then
-    # Its first send, cut off once all of it was there: with nothing noted here,
-    # no work can come back. The next send is refused for it too.
-    [ -z "$if_any" ] && ! grep -q "^$run clean\$" "$held" || return 0
+  if [ -n "$sent" ]; then
+    # Cut off once all of it was there, and maybe worked in since.
+    note_ended
+    if grep -q "^$run clean\$" "$held"; then
+      all_here
+      return
+    fi
+  fi
+  if [ "$(noted machine)" != "$machine" ]; then
+    # With nothing noted here of what it was sent, no work can come back. The
+    # next send is refused for it too.
+    [ -z "$if_any" ] || return 0
     refuse "$machine has work of $folder that can't be brought back, in ~/$copy/files:" \
       "$(changed_in "$tmp/record" "$tmp/there" | indented)" \
       "Its first send was cut off: copy what you need of it from there, then remove ~/$copy there."
   fi
   if cmp -s "$tmp/there" "$keep/now/there" && [ ! -e "$keep/coming" ]; then
-    echo here >"$keep/now/owner" || fail "$keep can't be written"
+    all_here
     return
   fi
   [ -z "$(field busy "$tmp/there")" ] ||
@@ -4343,7 +4382,10 @@ remove() {
     clones/*/worktrees/*)
       clone=${copy%/worktrees/*}
       # In a shell of its own: one that can't be looked at stays.
-      (at_worktree; clean) || { rm -f "$ticket"; echo "$run kept $1"; return 0; } ;;
+      # One that's half sent may have some, which only this computer could tell.
+      (at_worktree; clean) && aside=$(at_worktree; [ ! -e "$keep/receiving" ] || ! whole || aside) ||
+        { rm -f "$ticket"; echo "$run kept $1"; return 0; }
+      [ -z "$aside" ] || echo "$run aside $1 $aside" ;;
     clones/*)
       for other in "$copy"/worktrees/*; do ! ours "$other" || { rm -f "$ticket"; return 0; }; done ;;
   esac
@@ -4371,7 +4413,7 @@ EOS
 # The copies on $host of folders of this computer that are gone, removed.
 # Nothing of it changes how the job ended.
 remove_copies() {
-  local name path names=() paths=() i=0
+  local name path names=() paths=() i=0 aside
   while read -r _ _ name && IFS= read -r path; do
     ! gone_here "$name" "$path" || { names+=("$name"); paths+=("$path"); }
   done < <(grep -A 1 "^$run copy [A-Za-z0-9._/-]*\$" "$held" | grep -v '^--$')
@@ -4381,6 +4423,9 @@ remove_copies() {
   while [ "$i" -lt "${#names[@]}" ]; do
     ! grep -q "^$run removed ${names[$i]}\$" "$tmp/removed" ||
       printf 'agent-workspace-remote: %s: removed the copy of %s, a folder that is gone\n' "$machine" "${paths[$i]}" >&2
+    aside=$(sed -n "s|^$run aside ${names[$i]} \([0-9a-f]*\)\$|\1|p" "$tmp/removed")
+    [ -z "$aside" ] ||
+      note "$machine: the last send of ${paths[$i]} was cut off. In case work was done there since, what was in it is kept there in the commit $aside"
     ! grep -q "^$run kept ${names[$i]}\$" "$tmp/removed" ||
       note "$machine: kept the worktree of ${paths[$i]}, a folder that is gone: it has work that isn't back, in ~/$root/${names[$i]}/files"
     i=$((i + 1))

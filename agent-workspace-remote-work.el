@@ -90,8 +90,15 @@ Of its own worktree, or of one of another repository."
   "The machine that may have work of WORKTREE that isn't back here, or nil: none.
 Read from what's noted here; no machine is asked."
   (when-let* ((notes (agent-workspace-remote-turns--notes worktree))
-              ((file-directory-p notes))
-              ;; `next' is `now' for a sync that was cut off between the two.
+              ((file-directory-p notes)))
+    ;; `half': work in what a send that was cut off left there.
+    (or (agent-workspace-remote--noted notes "half")
+        (agent-workspace-remote--work-left-noted notes))))
+
+(defun agent-workspace-remote--work-left-noted (notes)
+  "The machine that has the files, by the last sync that ended, or nil: none.
+NOTES: the folder with what's noted of their worktree."
+  (when-let* (;; `next' is `now' for a sync that was cut off between the two.
               (last (seq-find (lambda (name) (file-exists-p (expand-file-name (concat name "whole") notes)))
                               '("now/" "next/")))
               (machine (agent-workspace-remote--noted notes (concat last "machine"))))
