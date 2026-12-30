@@ -3546,7 +3546,8 @@ each_other() {
   shift
   for dir in ${beside[@]+"${beside[@]}"}; do
     # Its machine wasn't reached for one before: that takes a while each time.
-    on=$(trap - EXIT; folder=$dir; names_here; noted machine) 2>/dev/null
+    # One that can't be read says so in its sync, not here too.
+    on=$({ trap - EXIT; folder=$dir; names_here; noted machine; } 2>/dev/null)
     if [ -n "$on" ] && grep -Fqx -- "$on" "$tmp/away" 2>/dev/null; then
       note "${dir##*/}, the worktree of another repository in $dir, $what: $on can't be reached over SSH"
       worst=125
