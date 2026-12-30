@@ -42,7 +42,8 @@
 ;; Loading this file adds that pane, a bar on the stage: nothing is read, nor
 ;; connected to, before you open it.  It sets `agent-workspace-runs-on-function'
 ;; for the flows, and `agent-workspace-agent-runs-on-function' for the agents,
-;; unless they're set.  The rest is loaded as it's first used:
+;; unless they're set, and adds to `agent-workspace-work-elsewhere-functions'.
+;; The rest is loaded as it's first used:
 ;;
 ;;   agent-workspace-remote-machines.el  the machines a project lists
 ;;   agent-workspace-remote-trust.el     those you trust, and asking you
@@ -75,17 +76,23 @@
 (autoload 'agent-workspace-remote-bring-back "agent-workspace-remote-work" nil t)
 (autoload 'agent-workspace-remote-give-up "agent-workspace-remote-work" nil t)
 
-;; Agent workspace's, loaded with its parts, maybe after this.  One set
-;; already, yours or another package's, stays.
+;; Agent workspace's, loaded with its parts, maybe after this.
 (defvar agent-workspace-runs-on-function)
-(unless (bound-and-true-p agent-workspace-runs-on-function)
-  (setq agent-workspace-runs-on-function #'agent-workspace-remote--flow-command))
 (defvar agent-workspace-agent-runs-on-function)
-(unless (bound-and-true-p agent-workspace-agent-runs-on-function)
-  (setq agent-workspace-agent-runs-on-function #'agent-workspace-remote--agent-place))
 
-;; Nothing of an agent's worktree is changed while its work is on a machine.
-(add-hook 'agent-workspace-work-elsewhere-functions #'agent-workspace-remote--work-elsewhere)
+(defun agent-workspace-remote--connect ()
+  "Have Agent workspace run flows' commands and agents on machines by this.
+A function set already, yours or another package's, stays.  And nothing of an
+agent's worktree is changed while its work is on a machine: from the start,
+as an Emacs before this one may have left some there.
+`agent-workspace-remote-unload-function' undoes it."
+  (unless (bound-and-true-p agent-workspace-runs-on-function)
+    (setq agent-workspace-runs-on-function #'agent-workspace-remote--flow-command))
+  (unless (bound-and-true-p agent-workspace-agent-runs-on-function)
+    (setq agent-workspace-agent-runs-on-function #'agent-workspace-remote--agent-place))
+  (add-hook 'agent-workspace-work-elsewhere-functions #'agent-workspace-remote--work-elsewhere))
+
+(agent-workspace-remote--connect)
 
 (defconst agent-workspace-remote--program
   (expand-file-name "bin/agent-workspace-remote" (file-name-directory (or load-file-name buffer-file-name)))

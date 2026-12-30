@@ -13,6 +13,7 @@
 
 (defvar agent-workspace-agent-runs-on-function)
 (defvar agent-workspace-runs-on-function)
+(defvar agent-workspace-work-elsewhere-functions)
 
 (ert-deftest agent-workspace-remote/loads-with-agent-workspace ()
   "The package loads, and Agent workspace with it: it's built on it."
@@ -39,8 +40,18 @@ It sets it if nil."
         (load (expand-file-name "agent-workspace-remote.el" agent-workspace-remote-test-root) nil t t)
         (should (equal (list agent-workspace-runs-on-function agent-workspace-agent-runs-on-function) (cdr case)))))))
 
-;; Agent workspace's, not loaded here.
-(defvar agent-workspace-work-elsewhere-functions)
+(ert-deftest agent-workspace-remote/says-where-work-is ()
+  "Loaded, it says which agents' work is on a machine, defined by then.
+So it is when it's loaded again over a version that didn't, or whatever runs
+the agents."
+  (should (fboundp 'agent-workspace-remote--work-elsewhere))
+  (cl-letf (((symbol-function 'agent-workspace-pane-add) #'ignore))
+    (dolist (place '(nil agent-workspace-remote--agent-place ignore))
+      (let ((agent-workspace-runs-on-function nil)
+            (agent-workspace-agent-runs-on-function place)
+            (agent-workspace-work-elsewhere-functions nil))
+        (load (expand-file-name "agent-workspace-remote.el" agent-workspace-remote-test-root) nil t t)
+        (should (equal agent-workspace-work-elsewhere-functions '(agent-workspace-remote--work-elsewhere)))))))
 
 (ert-deftest agent-workspace-remote/unloaded ()
   "Unloaded, no flow's command nor agent is run by it; by another package still."
