@@ -4,6 +4,7 @@
 cd ~/projects/app-fix
 agent-workspace-remote send --on heavy    # the machine has the files from now on
 agent-workspace-remote bring              # what changed there is here
+agent-workspace-remote give-up            # or: what changed there doesn't count
 ```
 
 `send` makes this folder's git worktree the same on a machine, in a clone of its project, so that `git status`, `git diff`
@@ -52,7 +53,7 @@ some, it changes nothing on either side, says which files, and ends with 1:
 ```
 agent-workspace-remote: changed in /home/me/projects/app-fix since it was sent to buildbox:
   src/main.c
-agent-workspace-remote: nothing was changed. The work on buildbox waits there: undo or stash what changed here, then bring it back.
+agent-workspace-remote: nothing was changed. The work on buildbox waits there, in ~/.cache/agent-workspace-remote/clones/.../files: undo or stash what changed here, then bring it back.
 ```
 
 - **Changed here since the send,** any file, commit, branch or what's staged: `bring` is refused. Undo it, or `git stash`
@@ -61,11 +62,23 @@ agent-workspace-remote: nothing was changed. The work on buildbox waits there: u
   changed after `bring`, too.
 - **Both:** `bring` first, as above, then `send`.
 - **Changed here while `bring` runs:** it looks again before it changes the first file, and is refused the same way.
-- **Another machine** gets the files only once they're back from the one that has them. If that one is gone for good,
-  delete the folder that `git rev-parse --git-path agent-workspace-remote` names: what's there is given up.
+- **Another machine** gets the files only once they're back from the one that has them, or were given up.
+- **The worktree here moved, or its branch renamed,** while a machine has the files: `bring` still finds them.
 - **Work that came late on a machine you've left,** from a command that still ran there once another machine had the
   files: `bring` can't bring it back, and `send` to that machine is refused, naming its files. Copy what you need of them
   from there, then remove the folder it names: the next `send` makes it anew.
+
+### Giving up what's there
+
+`give-up` says that the files here are the ones that count, so that `send` isn't refused any more. It's for a machine
+that's gone for good, or work there that you don't want.
+
+- **Nothing there is deleted by it.** The next `send` to that machine writes over the work, and until then `bring` still
+  brings it back.
+- **The machine needn't be reached,** nor be in the project's list any more. One that couldn't be told says that its
+  worktree has work that isn't back until the next `send`, to another worktree that goes on the same branch too: run
+  `give-up` again once it's reached.
+- **Files that a `bring` cut off** had put here already stay: see `git status`.
 
 ## A sync that's cut off
 

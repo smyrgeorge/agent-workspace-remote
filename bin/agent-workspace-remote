@@ -89,6 +89,14 @@
 #                                since it was sent. What git ignores stays there.
 #                                Both can be run again after a failure: nothing
 #                                is lost (docs/worktree.md).
+#   agent-workspace-remote give-up [--folder DIR] [--project DIR]
+#                                What the machine has of DIR's worktree that
+#                                isn't back is given up: the files here are the
+#                                ones that count, and the next send there writes
+#                                over it. Until then it stays there, and bring
+#                                can still bring it back. The machine needn't be
+#                                reached. For the user: an agent never gives up
+#                                work by itself.
 #   agent-workspace-remote background --machine NAME [--folder DIR]
 #                                [--project DIR]
 #                                What runs there under the agents in DIR's
@@ -1640,6 +1648,7 @@ try_again() {
     lost=$SECONDS
     note "the connection to $machine was lost; trying again for $(in_minutes "$reconnect"), as the command goes on there"
   elif [ $((SECONDS - lost)) -ge "$reconnect" ]; then
+    note_end "the connection to $machine was lost for $(in_minutes "$reconnect")"
     fail "the connection to $machine was lost, and didn't come back in $(in_minutes "$reconnect"): the command may still run there, and how it ends isn't known. The machine stops it once it hasn't heard from here for $(in_minutes "$quiet")"
   else
     pause 2
@@ -1680,7 +1689,17 @@ follow() {
   done
 }
 
+# note_end WHY: why an agent in a worktree ended by itself, for Emacs, which
+# says it as the agent goes home (agent-workspace-remote-work.el).
+note_end() { [ -z "$keep" ] || [ ! -d "$keep" ] || printf '%s\n' "$1" >"$keep/ended"; }
+
 how_it_ended() {  # how_it_ended WHY-GONE: $status, COMMAND's own, or this command ends with 125
+  case $end in
+    silent) note_end "$machine stopped it, as it hadn't heard from here for $(in_minutes "$quiet")" ;;
+    none) note_end "the connection to $machine was lost before it began" ;;
+    closed|stopped) ;;
+    *[!0-9]*) note_end "it's gone from $machine: $1" ;;
+  esac
   case $end in
     silent) fail "$machine stopped the command, as it hadn't heard from here for $(in_minutes "$quiet")" ;;
     none) fail "the connection to $machine was lost before the command began; it didn't run" ;;
@@ -2274,6 +2293,7 @@ agent() {
   if [ -n "$folder" ]; then
     names_here
     work=$copy/files
+    rm -f "$keep/ended"
   fi
   [ -n "$project" ] || project_is .
   share_connection
@@ -3122,8 +3142,10 @@ receive() {
     c worktree prune
     c worktree add -q -f -f --detach --no-checkout "$files" "$head_here" >/dev/null || cant "git worktree add"
   fi
-  # Left by a command cut off, as none runs any more.
-  git_dir=$(g rev-parse --absolute-git-dir) && rm -f "$git_dir/index.lock" "$git_dir/HEAD.lock"
+  # Left by a command cut off, as none runs any more; and by a rebase that was
+  # given up with the rest: `git reset' ends only a merge.
+  git_dir=$(g rev-parse --absolute-git-dir) && rm -f "$git_dir/index.lock" "$git_dir/HEAD.lock" &&
+    rm -rf "$git_dir/rebase-merge" "$git_dir/rebase-apply" "$git_dir/sequencer"
   : >>"$keep/sent" && comm -23 "$keep/sent" "$keep/new" >"$keep/old" && cd "$files" || cant "~/$copy"
 }
 go() { while IFS= read -r file; do gone "$file" || say "$file can't be deleted there"; done; }
@@ -3290,29 +3312,50 @@ names_here() {
   [ "$object_format" != sha1 ] || object_format=""
   clone=$clones/$(copy_name "$repository")
   copy=$clone/worktrees/$(copy_name "$folder")
-  their_ref=refs/agent-workspace-remote/${copy##*/}
   git_here=$(git -C "$folder" rev-parse --absolute-git-dir)
   keep=$git_here/agent-workspace-remote
+  as_noted
+}
+
+# as_noted: while a machine has the files, its copy is the one they went to: the
+# folder may have been moved or renamed since, which gives another name.
+as_noted() {
+  local at=""
+  [ "$(noted owner)" = here ] || at=$(noted copy)
+  case $at in
+    *..*|*[!A-Za-z0-9._/-]*) ;;
+    "$clones"/*/worktrees/*) copy=$at clone=${at%/worktrees/*} ;;
+  esac
+  their_ref=refs/agent-workspace-remote/${copy##*/}
 }
 
 # folder_here: the same, and no other command syncs it from now on.
+# With $starts, one that runs is waited for a while: the agent's last session
+# may still bring its work back.
 folder_here() {
-  local pid
+  local pid tries=0
   names_here
   mkdir -p "$keep" || fail "$keep can't be made"
-  if ! mkdir "$keep/lock" 2>/dev/null; then
+  while ! mkdir "$keep/lock" 2>/dev/null; do
     pid=$(cat "$keep/lock/pid" 2>/dev/null) || { sleep 1; pid=$(cat "$keep/lock/pid" 2>/dev/null); }
     case $(ps -o args= -p "${pid:-0}" 2>/dev/null) in
-      *agent-workspace-remote*) fail "another sync of $folder runs already (process $pid)" ;;
+      *agent-workspace-remote*)
+        tries=$((tries + 1))
+        [ -n "${starts:-}" ] && [ "$tries" -le 60 ] || fail "another sync of $folder runs already (process $pid)"
+        pause 0.5
+        continue ;;
     esac
     # Killed. Moved first: of two that find it, one makes it anew.
     mv "$keep/lock" "$tmp/lock" 2>/dev/null
     mkdir "$keep/lock" 2>/dev/null || fail "another sync of $folder runs already"
-  fi
+    break
+  done
   locked=$keep/lock
   echo $$ >"$locked/pid" || fail "$keep can't be written"
   # Cut off between note_sync's last two steps.
   [ -d "$keep/now" ] || [ ! -e "$keep/next/whole" ] || mv "$keep/next" "$keep/now"
+  # What the one before noted meanwhile.
+  as_noted
 }
 
 unlock() {
@@ -3322,9 +3365,13 @@ unlock() {
 
 noted() { cat "$keep/now/$1" 2>/dev/null; }  # noted NAME: what the last sync noted
 
-note_sync() {  # note_sync OWNER HERE THERE LEFT: noted, all at once
+# note_sync OWNER HERE THERE LEFT: noted, all at once. OWNER, who has the files
+# now: the machine, or `here'. `unused' is there once an agent's first session
+# has them, and gone with its first turn: until then there's no work of its there.
+note_sync() {
   rm -rf "${keep:?}/next"
   { mkdir "$keep/next" && echo "$machine" >"$keep/next/machine" && echo "$1" >"$keep/next/owner" &&
+    echo "$copy" >"$keep/next/copy" && { [ "$1" = here ] || [ -z "${starts:-}" ] || : >"$keep/next/unused"; } &&
     cp "$2" "$keep/next/here" && cp "$3" "$keep/next/there" && cp "$4" "$keep/next/left" && : >"$keep/next/whole" &&
     rm -rf "${keep:?}/now" && mv "$keep/next" "$keep/now"; } || fail "$keep can't be written"
 }
@@ -3471,14 +3518,15 @@ send() {
     tried+=("$machine")
   done
 
-  [ -z "$starts" ] || keep_place
+  [ -z "$starts" ] || { keep_place; alone_there "nothing was sent"; }
   look
   # What's noted of another machine says nothing of this one.
   [ "$before" = "$machine" ] || before=""
   if ! grep -q -e "^$run fresh\$" -e "^$run clean\$" "$held"; then
     # The end of the last sync is noted here first, there it may not be.
     [ -z "$before" ] || cp "$keep/now/there" "$tmp/record"
-    [ -n "$before" ] && cmp -s "$tmp/there" "$tmp/record" || {
+    # Or it was given up, and the machine couldn't be told.
+    { [ -n "$before" ] && cmp -s "$tmp/there" "$tmp/record"; } || [ "$(given_up)" = "$machine" ] || {
       todo="Bring it back first: agent-workspace-remote bring"
       # `bring' goes to the last machine: what's here has moved on since this one had it.
       [ -n "$before" ] ||
@@ -3511,6 +3559,7 @@ send() {
   on_worktree "$tmp/finish" >"$tmp/finished" && seen_there "$tmp/finished" ||
     fail "$machine: the files aren't all there; run it again"
   note_sync "$machine" "$tmp/here" "$tmp/there" "$tmp/left"
+  [ "$(given_up)" != "$machine" ] || rm -f "$keep/given-up"
   remove_copies
   path=$(sed -n "s/^$run at //p" "$tmp/finished" | plain_text)
   if [ -n "$starts" ]; then
@@ -3530,6 +3579,7 @@ send() {
 send_and_bring() {
   local status where=(--folder "$folder")
   [ -z "$project" ] || where+=(--project "$project")
+  [ -z "$starts" ] || where+=(--agent)
   new_tmp
   # The label says which machine only while none has the files.
   (names_here && [ -n "$(noted machine)" ] && [ "$(noted owner)" != here ]) 2>/dev/null &&
@@ -3608,9 +3658,127 @@ what_to_send() {
   files_of "$tmp/there" | grep '^1' | name_of | comm -23 - "$tmp/names" | comm -23 - "$tmp/left" >"$tmp/stale"
 }
 
+# The agents that still run in the worktree there, stopped: a session before
+# this one, whose connection was lost, goes on until the machine hasn't heard
+# from it for long enough. It says "RUN stopped" if there was one, and "RUN
+# alone" once there's none.
+alone_script() {
+  assigned run "$run"
+  assigned work "$copy/files"
+  assigned runs "$root/agents/runs"
+  printf '%s\n' "$NAP"
+  cat <<'EOS'
+runs_there() { case $(ps -A -o args=) in *" aw-remote-job-$1"*) ;; *) return 1 ;; esac; }
+main() {
+  cd || exit 1
+  ids=''
+  for dir in "$runs"/*; do
+    [ ! -L "$dir" ] && [ "$(cat "$dir/work" 2>/dev/null)" = "$work" ] || continue
+    [ ! -e "$dir/status" ] && runs_there "${dir##*/}" || continue
+    : >"$dir/stop"
+    ids="$ids ${dir##*/}"
+  done
+  tries=0
+  for id in $ids; do
+    while runs_there "$id"; do
+      tries=$((tries + 1))
+      [ "$tries" -lt 100 ] || exit 1
+      nap
+    done
+  done
+  [ -z "$ids" ] || echo "$run stopped"
+  echo "$run alone"
+  exit 0
+}
+{ main; }
+EOS
+}
+
+alone_there() {  # alone_there NOT-DONE: no agent runs in the worktree there any more, or this command ends
+  alone_script >"$tmp/alone"
+  on_host "$tmp/alone" >"$tmp/alone.said" 2>"$tmp/ssh" && grep -q "^$run alone\$" "$tmp/alone.said" || {
+    grep -v "$mux_noise" "$tmp/ssh" | plain_text >&2
+    fail "$machine: the agent's last session may still run there; $1. Try again in a while"
+  }
+}
+
+# has_left: the machine may have work of $folder that isn't back, or what a
+# bring that was cut off put here isn't whole.
+has_left() { [ -e "$keep/coming" ] || { [ -n "$(noted machine)" ] && [ "$(noted owner)" != here ]; }; }
+
+# given_up: the machine whose work was given up, until the next send there. The
+# copy it's in is on the next line.
+given_up() { head -n 1 "$keep/given-up" 2>/dev/null; }
+
+# Nothing there is changed, but for its note of the last sync: what's there
+# counts as brought back, and the next send writes over it.
+give_up() {
+  local usage='agent-workspace-remote give-up [--folder DIR] [--project DIR]'
+  local project="" folder=. starts=1 told=""
+  while [ $# -gt 0 ]; do
+    case $1 in --folder=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in
+      --folder|--project)
+        [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
+        case $1 in --folder) folder=$2 ;; --project) project_is "$2" ;; esac
+        shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      *) fail "give-up: unknown argument \"$1\"; $usage" ;;
+    esac
+  done
+  new_tmp
+  run=${tmp##*.}
+  folder_here
+  machine=$(noted machine)
+  if ! has_left; then
+    [ -e "$keep/given-up" ] || { note "no machine has work of $folder that isn't back"; return 0; }
+    # Given up already: one that couldn't be told is told now.
+    { read -r machine; read -r copy; } <"$keep/given-up"
+    clone=${copy%/worktrees/*}
+  fi
+  share_connection
+  # In a shell of its own: a machine that's away, or not the project's any more,
+  # is no reason not to.
+  if (trap - EXIT; told_there) 2>"$tmp/why"; then told=1; fi
+  printf '%s\n%s\n' "$machine" "$copy" >"$keep/given-up" || fail "$keep can't be written"
+  [ ! -d "$keep/got" ] || find "$keep/got" -type d -exec chmod u+rwx {} \;
+  rm -rf "${keep:?}/got" "${keep:?}/coming"
+  { [ ! -d "$keep/now" ] || echo here >"$keep/now/owner"; } || fail "$keep can't be written"
+  if [ -n "$told" ]; then
+    note "given up: what $machine has of $folder that isn't back. It stays in ~/$copy/files there until the next send"
+  else
+    plain_text <"$tmp/why" >&2
+    note "given up: what $machine has of $folder that isn't back. $machine couldn't be told: it stays in ~/$copy/files there, and the next send there writes over it"
+  fi
+}
+
+told_there() {  # the machine told that what it has in the worktree was given up
+  local trusted=""
+  ask check "$project" "$machine"
+  read -r machine host trusted _ <<<"$(tail -n +3 "$asked/reply")"
+  [ "$trusted" = trusted ] || fail "$machine isn't trusted"
+  connected "it couldn't be told"
+  alone_there "it couldn't be told"
+  given_up_script >"$tmp/give-up"
+  on_worktree "$tmp/give-up" >/dev/null
+}
+
+given_up_script() {
+  worktree_script
+  cat <<'EOS'
+{
+in_ours
+if [ -f "$keep/state" ] && whole; then
+  state_there "$keep/looked" && mv -f "$keep/looked" "$keep/state" || exit 1
+fi
+exit 0
+}
+EOS
+}
+
 bring() {
   local usage='agent-workspace-remote bring [--folder DIR] [--project DIR]'
-  local project="" folder=. trusted="" if_any="" was head tree sync
+  local project="" folder=. trusted="" if_any="" starts="" was head tree sync
   while [ $# -gt 0 ]; do
     case $1 in --folder=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -3620,6 +3788,9 @@ bring() {
         shift 2 ;;
       # For send --bring: nothing there to bring back is no failure.
       --if-any) if_any=1; shift ;;
+      # For Emacs, with no session of the agent here: one that still runs there
+      # is stopped first.
+      --agent) starts=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "bring: unknown argument \"$1\"; $usage" ;;
     esac
@@ -3628,13 +3799,14 @@ bring() {
   run=${tmp##*.}
   folder_here
   machine=$(noted machine)
-  [ -n "$machine" ] || [ -z "$if_any" ] || return 0
+  [ -n "$machine" ] && [ ! -e "$keep/given-up" ] || [ -z "$if_any" ] || return 0
   [ -n "$machine" ] || fail "$folder wasn't sent to a machine: there's nothing to bring back"
   share_connection
   ask check "$project" "$machine"
   read -r machine host trusted _ <<<"$(tail -n +3 "$asked/reply")"
   [ "$trusted" = trusted ] || fail "$machine isn't trusted yet: M-x agent-workspace-remote-trust"
   connected "nothing was brought back"
+  [ -z "$starts" ] || alone_there "nothing was brought back"
 
   look back
   if grep -q "^$run fresh\$" "$held"; then
@@ -3684,6 +3856,8 @@ unchanged_here() {
     now=$(field "$what" "$tmp/here") was=$(field "$what" "$base")
     [ "$now" != "$was" ] || continue
     [ ! -e "$keep/coming" ] || ! grep -qxF "$what $now" "$keep/coming" || continue
+    # Renamed here, as an agent's is with it: the branch sent is no more.
+    [ "$what" != branch ] || [ -z "$now" ] || [ -z "$was" ] || in_repository show-ref -q --verify "$was" || continue
     case $what in
       branch) echo "(the branch: ${now#refs/heads/}, not ${was#refs/heads/})" ;;
       head) echo "(the commit: ${now:0:10}, not ${was:0:10})" ;;
@@ -3693,7 +3867,7 @@ unchanged_here() {
   done >>"$tmp/changed"
   [ ! -s "$tmp/changed" ] ||
     refuse "changed in $folder since it was sent to $machine:" "$(indented <"$tmp/changed")" \
-      "The work on $machine waits there: undo or stash what changed here, then bring it back."
+      "The work on $machine waits there, in ~/$copy/files: undo or stash what changed here, then bring it back."
 }
 
 tracked() {  # tracked COMMIT: the files it has, a line each, sorted; not its submodules
@@ -3845,7 +4019,7 @@ put_here() {
   state_here "" "$tmp/here"
   { comm -23 <(noted left) "$tmp/incoming"; cat "$tmp/not-placed"; } | sort -u >"$tmp/left"
   note_sync here "$tmp/here" "$tmp/there" "$tmp/left"
-  rm -f "$keep/coming"
+  rm -f "$keep/coming" "$keep/given-up"
   # Not in `git log --all'.
   in_repository update-ref -d "$our_ref"
   # Not heard there, it's no harm: what's noted here says the same.
@@ -4616,11 +4790,12 @@ case $1 in
   agent) shift; agent "$@" ;;
   send) shift; send "$@" ;;
   bring) shift; bring "$@" ;;
+  give-up) shift; give_up "$@" ;;
   background) shift; background "$@" ;;
   machines) shift; machines "$@" ;;
   check) shift; check "$@" ;;
   watch) shift; watch "$@" ;;
   output) shift; output "$@" ;;
   cancel) shift; cancel "$@" ;;
-  *) fail "unknown operation \"$1\"; operations: run, agent, send, bring, background, machines, check, watch, output, cancel" ;;
+  *) fail "unknown operation \"$1\"; operations: run, agent, send, bring, give-up, background, machines, check, watch, output, cancel" ;;
 esac
