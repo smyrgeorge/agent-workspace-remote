@@ -519,7 +519,8 @@ SAID: what the sync said.  No answer waits for it: why it isn't back is a
 notice in the session."
   (let ((tries (1+ (or agent-workspace-remote-turns--owed 0))))
     (setq agent-workspace-remote-turns--syncing nil
-          agent-workspace-remote-turns--owed (unless (memql status '(0 1)) tries))
+          ;; Those that failed while commands ran don't count: they're over later.
+          agent-workspace-remote-turns--owed (unless (memql status '(0 1)) (if (> commands 0) 0 tries)))
     (if (or (> commands 0)
             (and agent-workspace-remote-turns--owed (< tries agent-workspace-remote-turns--tries)))
         (agent-workspace-remote-turns--look-soon)

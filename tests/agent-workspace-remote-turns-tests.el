@@ -11,6 +11,7 @@
 (require 'agent-workspace-remote-test-helper)
 (require 'agent-workspace-remote-test-emacs)
 (require 'agent-workspace-remote-agents)
+(require 'agent-workspace-remote-turns)
 
 (defconst agent-workspace-remote-turns-tests--stand-in
   "#!/bin/sh
@@ -478,6 +479,24 @@ Refused once they're over, it's a notice, and the agent is free."
          (string-search "are over, but their work couldn't be brought back from buildbox:\nthe bring failed λ"
                         (buffer-string)))
        "the notice"))))
+
+(ert-deftest agent-workspace-remote-turns/commands-left-tried-again ()
+  "Failures while commands ran leave as many tries once they're over."
+  (let ((agent-workspace-remote-turns--machine "buildbox")
+        (agent-workspace-remote-turns--file (make-temp-file "count"))
+        (agent-workspace-remote-turns--commands 1)
+        (agent-workspace-remote-turns--owed 0)
+        (agent-workspace-remote-turns--syncing nil)
+        (looks 0)
+        (inhibit-message t))
+    (cl-letf (((symbol-function 'agent-workspace-remote-turns--look-soon) (lambda () (cl-incf looks))))
+      (dotimes (_ 5) (agent-workspace-remote-turns--left-back 1 125 "lost"))
+      (dotimes (_ 2) (agent-workspace-remote-turns--left-back 0 125 "lost"))
+      (should (= looks 7))
+      (should (eql agent-workspace-remote-turns--commands 1))
+      (agent-workspace-remote-turns--left-back 0 125 "lost")
+      (should (= looks 7))
+      (should (eql agent-workspace-remote-turns--commands 0)))))
 
 (ert-deftest agent-workspace-remote-turns/commands-left-as-the-agent-ends ()
   "The agent gone while a command of it ran: what that changed is brought back."
