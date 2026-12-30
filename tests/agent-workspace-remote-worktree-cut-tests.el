@@ -16,6 +16,8 @@
 (require 'agent-workspace-remote-work)
 
 ;; The command's process is known by its lock in the worktree's git folder.
+;; What runs in the background reads the input by 3: `<&0' there is /dev/null
+;; for dash, Ubuntu's sh.
 (defconst agent-workspace-remote-worktree-cut-tests--program
   "#!/bin/sh
 cd_to=%s name=%s real=%s
@@ -24,7 +26,7 @@ if [ -s \"$cd_to/what\" ] && printf '%%s ' \"$name\" \"$@\" | tr '\\n' ' ' | gre
   echo $count >\"$cd_to/count\"
   if [ $count -eq \"$(cat \"$cd_to/at\")\" ]; then
     : >\"$cd_to/what\"
-    if [ -s \"$cd_to/during\" ]; then \"$real\" \"$@\" <&0 & sleep 0.2; fi
+    if [ -s \"$cd_to/during\" ]; then exec 3<&0; \"$real\" \"$@\" <&3 3<&- & sleep 0.2; fi
     kill -KILL \"$(cat \"$(cat \"$cd_to/lock\")\")\"
     exit 1
   fi
