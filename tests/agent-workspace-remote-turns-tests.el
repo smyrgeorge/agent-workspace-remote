@@ -19,7 +19,17 @@ cd \"${0%/*}\" || exit 99
 echo \"$*\" >>runs
 case $1 in
   agent)
-    if [ -e deaf ]; then exec <&-; : >input-ended; exec cat say; fi
+    # Over with the Emacs between, however the test ended: `say' may never be
+    # written to again, and `cat' would wait for good.
+    until_over() { while kill -0 $PPID; do sleep 0.1; done; kill -s KILL -- -$$; }
+    echo $$ >agent
+    if [ -e deaf ]; then
+      exec <&-
+      until_over </dev/null >/dev/null 2>&1 &
+      : >input-ended
+      exec cat say
+    fi
+    until_over </dev/null >/dev/null 2>&1 &
     # A command in the background reads nothing by itself.
     exec 3<&0
     { cat <&3 >>got; : >input-ended; } &
@@ -124,6 +134,12 @@ exit \"$status\"
    (lambda () (member (agent-workspace-remote-turns-tests--prompt id) (agent-workspace-remote-turns-tests--lines "got")))
    "the prompt"))
 
+(defun agent-workspace-remote-turns-tests--none-left ()
+  "Wait until nothing of the stand-in's agent is left: it leads a group."
+  (when-let* ((agent (car (agent-workspace-remote-turns-tests--lines "agent"))))
+    (agent-workspace-remote-test-wait
+     (lambda () (not (eql 0 (signal-process (- (string-to-number agent)) 0)))) "the stand-in's end")))
+
 (defmacro agent-workspace-remote-turns-tests--with (quiet &rest body)
   "Run BODY with an Emacs between, QUIET its seconds of quiet."
   (declare (indent 1) (debug t))
@@ -150,7 +166,8 @@ exit \"$status\"
        (unwind-protect
            (progn ,@body)
          (delete-process agent-workspace-remote-turns-tests--say)
-         (delete-process agent-workspace-remote-turns-tests--process)))))
+         (delete-process agent-workspace-remote-turns-tests--process))
+       (agent-workspace-remote-turns-tests--none-left))))
 
 (ert-deftest agent-workspace-remote-turns/a-turn ()
   "The files go first, then the prompt; the work is back, then the answer comes.
