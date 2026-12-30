@@ -42,8 +42,9 @@ Its next turn is on the branch opened here since."
   (agent-workspace-remote-test-crew
     (let ((ada (agent-workspace-remote-test-crew--new "ada"))
           (states nil))
-      (should (eq (agent-workspace-remote-test-crew--prompt ada "later: echo later >later; sleep 1") 'done))
+      (should (eq (agent-workspace-remote-test-crew--prompt ada "later: echo later >later") 'done))
       (should (equal (agent-workspace-remote-test-crew--here ada "ls") "one"))
+      (agent-workspace-remote-test-crew--there "touch wake")
       (push (agent-workspace-remote-test-crew--in ada 'working) states)
       (push (agent-workspace-remote-test-crew--in ada 'done 'stuck) states)
       (should (equal states '(done working)))

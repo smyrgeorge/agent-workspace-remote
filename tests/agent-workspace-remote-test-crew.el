@@ -8,8 +8,9 @@
 ;; What a prompt says is what it does:
 ;;
 ;;   "sh: COMMAND"     runs COMMAND in its folder, and answers with its output
-;;   "later: COMMAND"  answers, then 3 seconds later, with no prompt, runs
-;;                     COMMAND, as an agent woken by a command it left running
+;;   "later: COMMAND"  answers, then with no prompt, 3 seconds after its home
+;;                     has a file wake, runs COMMAND, as an agent woken by a
+;;                     command it left running
 ;;   else              answers "ok"
 ;;
 ;; COMMAND has no double quote and no backslash: the script reads no JSON.
@@ -61,6 +62,8 @@ while IFS= read -r line; do
           answer '{\"stopReason\":\"end_turn\"}' ;;
         later*)
           answer '{\"stopReason\":\"end_turn\"}'
+          until [ -e \"$HOME/wake\" ]; do sleep 0.1; done
+          # Past the seconds when what it says is still the last turn's.
           sleep 3
           run \"${command#later }\"
           update '\"sessionUpdate\":\"usage_update\",\"used\":1,\"size\":2,\"_meta\":{\"_claude/origin\":{\"kind\":\"task-notification\"}}' ;;
