@@ -290,6 +290,32 @@ The next one is a turn as any."
         (should (string-search "\"agent_message_chunk\"" said))
         (should (string-search "the bring failed λ" said))))))
 
+(ert-deftest agent-workspace-remote-turns/its-own-turn-meanwhile ()
+  "A turn that the agent starts while the one before is brought back is one too.
+Its work is back, and Emacs gets it late enough to see that the agent works."
+  (agent-workspace-remote-turns-tests--with 60
+    (let ((tool (agent-workspace-remote-turns-tests--update "\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t\""))
+          (end (agent-workspace-remote-turns-tests--update
+                "\"sessionUpdate\":\"usage_update\",\"_meta\":{\"_claude/origin\":{\"kind\":\"task-notification\"}}"))
+          (answer (agent-workspace-remote-turns-tests--answer 1))
+          told)
+      (agent-workspace-remote-turns-tests--put "hold-bring")
+      (agent-workspace-remote-turns-tests--turn 1)
+      (agent-workspace-remote-turns-tests--agent answer)
+      (agent-workspace-remote-turns-tests--synced "send" "bring")
+      (sleep-for 2.2)
+      (agent-workspace-remote-turns-tests--agent tool)
+      (agent-workspace-remote-turns-tests--agent end)
+      (sleep-for 0.3)
+      (delete-file (agent-workspace-remote-turns-tests--file "hold-bring"))
+      (agent-workspace-remote-turns-tests--shown answer)
+      (setq told (float-time))
+      (agent-workspace-remote-test-wait (lambda () (member tool (agent-workspace-remote-turns-tests--came))) "its turn")
+      ;; agent-workspace's `agent-workspace--turn-late'.
+      (should (> (- (float-time) told) 2))
+      (agent-workspace-remote-turns-tests--shown answer tool end)
+      (agent-workspace-remote-turns-tests--synced "send" "bring" "bring"))))
+
 (ert-deftest agent-workspace-remote-turns/quiet ()
   "A turn that the agent started, and never said is over, is once it's quiet.
 Not while a tool of it runs."

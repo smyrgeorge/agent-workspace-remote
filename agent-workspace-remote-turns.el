@@ -56,7 +56,9 @@
 ;;   work is still on the machine.  The next prompt brings it back first.
 ;; - Updates with no prompt unanswered: a turn that the agent started by
 ;;   itself, over as agent-workspace has it (its core.el): at a usage update
-;;   with TURN-END, or once it's been quiet.
+;;   with TURN-END, or once it's been quiet.  Those just after a turn's end
+;;   are late ones of that turn.  That counts from when the agent ended it,
+;;   not from when its work was back, which may be much later.
 ;;
 ;; While a sync runs, what comes from either side waits, in its order.
 ;;
@@ -87,16 +89,24 @@ work is back by then.")
 (defconst agent-workspace-remote-turns--late 2
   "The seconds after a turn's end when updates are still that turn's.")
 
+(defconst agent-workspace-remote-turns--apart 2.5
+  "The seconds from a turn's end, as Emacs got it, to a turn of the agent's own.
+More than the 2 in which agent-workspace takes an update for a late one of
+the turn before: it wouldn't see that the agent works.")
+
 (defconst agent-workspace-remote-turns--tries 3
   "How often bringing the work back is tried, if it failed for no fixed reason.
 The connection was lost, say, or another sync of the folder was under way.")
 
 (defvar agent-workspace-remote-turns--agent nil "The process that carries the agent.")
 (defvar agent-workspace-remote-turns--from-here nil "What came from Emacs and waits: lines, or `end'.")
-(defvar agent-workspace-remote-turns--from-there nil "What came from the agent and waits: lines, or `end'.")
+(defvar agent-workspace-remote-turns--from-there nil "What came from the agent and waits.
+Each a cons: when it came, a `float-time', and the line, or `end'.")
+(defvar agent-workspace-remote-turns--came nil "When what's handled came from the agent, or nil: it's from elsewhere.")
 (defvar agent-workspace-remote-turns--pumping nil "Non-nil while what waits is handled.")
 (defvar agent-workspace-remote-turns--syncing nil
-  "The sync that runs, or nil: a plist, its :process, and its :prompt's id.")
+  "The sync that runs, or nil: a plist, its :process, and its :prompt's id.
+It has neither while a turn of the agent's own is held back.")
 (defvar agent-workspace-remote-turns--prompts nil "The ids of the prompts that aren't answered.")
 (defvar agent-workspace-remote-turns--loads nil
   "The ids of the requests for an old session that aren't answered.
@@ -105,7 +115,8 @@ The agent tells it again as updates, which are no turn.")
 (defvar agent-workspace-remote-turns--tools nil "The ids of the tool calls that run in that turn.")
 (defvar agent-workspace-remote-turns--timer nil "The timer of that turn's quiet stretch.")
 (defvar agent-workspace-remote-turns--session nil "The id of the agent's session, for what's said in it.")
-(defvar agent-workspace-remote-turns--over 0 "When the last turn ended, a `float-time'.")
+(defvar agent-workspace-remote-turns--over 0 "When the agent ended the last turn, a `float-time'.")
+(defvar agent-workspace-remote-turns--told 0 "When Emacs was told that the last turn is over, a `float-time'.")
 
 ;; ====== LINES ======
 
@@ -163,7 +174,9 @@ What the agent sent first: it may end the turn that a prompt waits for."
       (while (and (not agent-workspace-remote-turns--syncing)
                   (or agent-workspace-remote-turns--from-there agent-workspace-remote-turns--from-here))
         (if agent-workspace-remote-turns--from-there
-            (agent-workspace-remote-turns--there (pop agent-workspace-remote-turns--from-there))
+            (let* ((next (pop agent-workspace-remote-turns--from-there))
+                   (agent-workspace-remote-turns--came (car next)))
+              (agent-workspace-remote-turns--there (cdr next)))
           (agent-workspace-remote-turns--here (pop agent-workspace-remote-turns--from-here)))))))
 
 (defun agent-workspace-remote-turns--add-here (line)
@@ -176,7 +189,7 @@ What the agent sent first: it may end the turn that a prompt waits for."
 (defun agent-workspace-remote-turns--add-there (line)
   "LINE, or `end', came from the agent."
   (setq agent-workspace-remote-turns--from-there
-        (nconc agent-workspace-remote-turns--from-there (list line)))
+        (nconc agent-workspace-remote-turns--from-there (list (cons (float-time) line))))
   (agent-workspace-remote-turns--pump))
 
 (defun agent-workspace-remote-turns--cancel-p (line)
@@ -232,7 +245,7 @@ The agent hasn't got that one, so it's cancelled here: the sync is stopped."
              (agent-workspace-remote-turns--to-emacs line))))))
      ((and id (member id agent-workspace-remote-turns--loads))
       (setq agent-workspace-remote-turns--loads (remove id agent-workspace-remote-turns--loads)
-            agent-workspace-remote-turns--over (float-time))
+            agent-workspace-remote-turns--over agent-workspace-remote-turns--came)
       (agent-workspace-remote-turns--to-emacs line))
      ((and (equal (plist-get message :method) "session/update")
            (not agent-workspace-remote-turns--prompts)
@@ -279,6 +292,8 @@ What a turn before left there is brought back first (`send --bring')."
   "A turn is over: its work brought back, then THEN called.
 With nil, or why the work isn't back.  TRIES: how often it was tried."
   (agent-workspace-remote-turns--own-over)
+  (unless tries
+    (setq agent-workspace-remote-turns--over (or agent-workspace-remote-turns--came (float-time))))
   (agent-workspace-remote-turns--run
    "bring"
    (lambda (status said)
@@ -287,7 +302,7 @@ With nil, or why the work isn't back.  TRIES: how often it was tried."
        (if (and (not (memql status '(0 1))) (< tries agent-workspace-remote-turns--tries))
            (run-at-time 2 nil #'agent-workspace-remote-turns--after then tries)
          (setq agent-workspace-remote-turns--syncing nil
-               agent-workspace-remote-turns--over (float-time))
+               agent-workspace-remote-turns--told (float-time))
          (funcall then
                   (unless (eql status 0)
                     (format "The turn is over, but its work couldn't be brought back from %s:\n%s\nNothing is lost: it stays there, and your next prompt brings it back first."
@@ -326,18 +341,31 @@ id of the one it's for, which can be cancelled meanwhile."
 (defun agent-workspace-remote-turns--update (line params)
   "LINE, an update with PARAMS, came with no prompt unanswered."
   (let* ((update (plist-get params :update))
-         (kind (plist-get update :sessionUpdate)))
+         (kind (plist-get update :sessionUpdate))
+         (works (and (member kind '("agent_message_chunk" "agent_thought_chunk" "tool_call" "tool_call_update"))
+                     (or agent-workspace-remote-turns--own
+                         (> (- agent-workspace-remote-turns--came agent-workspace-remote-turns--over)
+                            agent-workspace-remote-turns--late))))
+         (early (- (+ agent-workspace-remote-turns--told agent-workspace-remote-turns--apart) (float-time))))
     (setq agent-workspace-remote-turns--session (plist-get params :sessionId))
     (cond
      ((and agent-workspace-remote-turns--own (equal kind "usage_update") agent-workspace-remote-turns--end-key
            (plist-get (plist-get update :_meta) agent-workspace-remote-turns--end-key))
       (agent-workspace-remote-turns--own-end line))
+     ((and works (not agent-workspace-remote-turns--own) (> early 0))
+      (agent-workspace-remote-turns--hold line early))
      (t
-      (when (and (member kind '("agent_message_chunk" "agent_thought_chunk" "tool_call" "tool_call_update"))
-                 (or agent-workspace-remote-turns--own
-                     (> (- (float-time) agent-workspace-remote-turns--over) agent-workspace-remote-turns--late)))
+      (when works
         (agent-workspace-remote-turns--own-heard update))
       (agent-workspace-remote-turns--to-emacs line)))))
+
+(defun agent-workspace-remote-turns--hold (line seconds)
+  "Handle LINE again in SECONDS, all that comes meanwhile waiting behind it."
+  (push (cons agent-workspace-remote-turns--came line) agent-workspace-remote-turns--from-there)
+  (setq agent-workspace-remote-turns--syncing (list :prompt nil :process nil))
+  (run-at-time seconds nil (lambda ()
+                             (setq agent-workspace-remote-turns--syncing nil)
+                             (agent-workspace-remote-turns--pump))))
 
 (defun agent-workspace-remote-turns--own-heard (update)
   "UPDATE is of a turn that the agent started: its quiet stretch starts again."
