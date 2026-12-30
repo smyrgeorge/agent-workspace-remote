@@ -140,7 +140,6 @@ exit \"$status\"
               :coding 'utf-8-unix :stderr (get-buffer-create " *between's errors*")
               :command (append (agent-workspace-remote--turns-command
                                 "A=1" (agent-workspace-remote-turns-tests--file "remote")
-                               
                                 "buildbox" "/w" "/p" '_claude/origin ,quiet "\\`sh -c "
                                 (agent-workspace-remote-turns-tests--file "count") '("ONE"))
                                '("the-agent" "--version" "a b"))))
