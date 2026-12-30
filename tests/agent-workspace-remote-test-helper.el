@@ -11,6 +11,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'filenotify)
 (require 'seq)
 (require 'subr-x)
 
@@ -56,6 +57,11 @@
 ;; bd would change.
 (dolist (variable '("BEADS_DIR" "BEADS_DB" "BEADS_ACTOR" "AGENT_WORKSPACE_AGENT" "AGENT_WORKSPACE_PROJECT"))
   (setenv variable))
+
+;; No file is watched: an Emacs without a window never handles a watch's event.
+;; On Linux, Emacs 29 and 30 call no sentinel while one waits, so a process
+;; would never be seen to end.
+(setq file-notify--library nil)
 
 ;; ====== LOADED ======
 
