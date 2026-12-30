@@ -26,6 +26,9 @@
 (require 'agent-workspace-remote-agents)
 (require 'agent-workspace-remote-trust)
 
+;; As for you: without it no path in a message is turned into the one there.
+(agent-workspace-mode 1)
+
 (defconst agent-workspace-remote-test-crew--program "/home/builder/small-agent"
   "The agent's program on the machine: none here has that path.")
 

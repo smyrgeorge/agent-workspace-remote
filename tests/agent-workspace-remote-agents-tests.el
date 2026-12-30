@@ -176,15 +176,17 @@ doesn't start.  Trusted, it starts there."
       (stuck "bob" "no machine with the label heavy can be reached (tried: far)"))))
 
 (ert-deftest agent-workspace-remote-agents/its-program-missing-or-signed-out ()
-  "An agent not signed in there says so in its session; so does one not there."
+  "An agent not signed in there says so in its session.  Neither it nor one
+whose program isn't there gets a session."
   (agent-workspace-remote-test-crew
     (agent-workspace-remote-test-crew--there "touch signed-out")
+    ;; Stuck, then gone home at once: agent-shell ends a session that can't start.
     (let ((ada (agent-workspace-create :role "builder" :name "ada")))
-      (should (eq (agent-workspace-remote-test-crew--in ada 'desk 'stuck) 'stuck))
+      (should (memq (agent-workspace-remote-test-crew--in ada 'desk 'stuck 'home) '(stuck home)))
       (should (string-search "isn't signed in on buildbox" (agent-workspace-remote-test-crew--session ada)))
       (agent-workspace-remote-test-crew--there "rm signed-out small-agent")
       (agent-workspace-restart ada)
-      (should (eq (agent-workspace-remote-test-crew--in ada 'desk 'stuck) 'stuck)))))
+      (should (memq (agent-workspace-remote-test-crew--in ada 'desk 'stuck 'home) '(stuck home))))))
 
 (ert-deftest agent-workspace-remote-agents/finish ()
   "`finish' there moves the issue here, sent by that agent, its work back first."
