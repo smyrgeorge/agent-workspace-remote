@@ -24,17 +24,19 @@
 ;;; Commentary:
 
 ;; The machines' pane (H, anywhere in the app): this computer, then each
-;; machine the project lists, and the jobs on them.  Agent workspace has it
+;; machine the project lists, and the jobs and agents on them.  Agent workspace has it
 ;; on its stage (`agent-workspace-pane-add', agent-workspace-remote.el);
 ;; what it shows is read while it's shown (agent-workspace-remote-readings.el).
 ;;
 ;;   ▾ M machines · 3 up · 6 jobs, 2 waiting · 1 unreachable   ⚠ atlas: disk 94% full
 ;;
-;; Two boxes.  Machines: each its processors' use and its memory as bars of
+;; Three boxes.  Machines: each its processors' use and its memory as bars of
 ;; the last 10 minutes with the figures of now, its disk, its jobs of as many
 ;; as it takes.  In a graphical frame a bar is an image, two lines high;
 ;; in a terminal a line of blocks.  Narrower than 86 columns, no bars; than
 ;; 68, a line for each machine.  Jobs: whose, what, where, for how long.
+;; Agents: who, on which project, for how long; they have no key, as the crew's
+;; own stop them.
 ;;
 ;; Its lines are made here, as text: a table of Agent UI's has a line between
 ;; its columns, and no row of two lines with an image.  Each is as wide as its
@@ -119,6 +121,13 @@ can take it, and is one job."
               (plist-put known :rows (append (plist-get known :rows) (list row)))
             (push (append (list :rows (list row)) job) jobs)))))
     (seq-sort-by (lambda (job) (if (eq (plist-get job :state) 'runs) 0 1)) #'< (nreverse jobs))))
+
+(defun agent-workspace-remote--agents (rows)
+  "The agents on ROWS' machines, each a plist as a job's, with :rows, its row."
+  (cl-loop for row in rows
+           when (agent-workspace-remote--up-p row)
+           append (mapcar (lambda (agent) (append (list :rows (list row)) agent))
+                          (plist-get (plist-get row :reading) :agents))))
 
 (defun agent-workspace-remote--tally (jobs)
   "How many of JOBS run and how many wait: (RUN . WAIT)."
@@ -208,17 +217,19 @@ One of another computer's, its agent's name, or that computer's."
 
 (defun agent-workspace-remote--pane-line (project)
   "The machines' line for PROJECT: (LEFT . RIGHT).
-\"3 up · 6 jobs, 2 waiting · 1 unreachable\", and what's nearly full.
+\"3 up · 6 jobs, 2 waiting · 2 agents · 1 unreachable\", and what's nearly full.
 Folded, nothing is read: how many machines there are."
   (if-let* (((agent-workspace-pane-shown-p project 'machines))
             (rows (agent-workspace-remote--project-rows project)))
       (pcase-let ((`(,run . ,wait) (agent-workspace-remote--tally (agent-workspace-remote--jobs rows)))
+                  (agents (length (agent-workspace-remote--agents rows)))
                   (lost (seq-count (lambda (row) (plist-get row :lost)) rows))
                   (warnings (agent-workspace-remote--warnings rows)))
         (cons (string-join
                (delq nil (list (format "%d up" (seq-count #'agent-workspace-remote--up-p rows))
                                (agent-workspace-remote--jobs-count
                                 (+ run (agent-workspace-background-commands project)) wait)
+                               (unless (zerop agents) (format "%d agent%s" agents (if (= agents 1) "" "s")))
                                (unless (zerop lost) (format "%d unreachable" lost))))
                " · ")
               (when warnings
@@ -550,6 +561,47 @@ WIDTH columns, each cut to them."
                           (agent-workspace-remote--rule width))
                     (mapcar (lambda (job) (agent-workspace-remote--job-line project job widths now)) jobs)))))
 
+;; ====== THE AGENTS ======
+
+(defun agent-workspace-remote--agent-line (project agent widths now)
+  "AGENT's line, on one of PROJECT's machines, in WIDTHS' columns, at NOW."
+  (let* ((folder (plist-get agent :folder))
+         (row (car (plist-get agent :rows)))
+         (own (equal (file-name-as-directory folder) (file-name-as-directory (expand-file-name project)))))
+    (agent-workspace-remote--line
+     (list (list (propertize (plist-get row :name) 'face 'bold) (plist-get widths :machine))
+           ;; Another project's may have the name of one here.  Without a name,
+           ;; it's one that you started yourself: its command.
+           (list (cond ((not (plist-get agent :agent)) (plist-get agent :command))
+                       (own (agent-workspace-remote--whose project agent))
+                       (t (plist-get agent :agent)))
+                 (plist-get widths :agent))
+           (list (propertize (concat (file-name-nondirectory (directory-file-name folder))
+                                     (unless (agent-workspace-remote--own-p (plist-get agent :computer))
+                                       (concat ", on " (car (split-string (plist-get agent :computer) "\\.")))))
+                             'face 'agent-ui-muted 'help-echo folder)
+                 (plist-get widths :project))
+           (list (agent-workspace-remote--time-text agent now) (plist-get widths :time))
+           (list (if (eq (plist-get agent :state) 'runs)
+                     (propertize "▶ running" 'face 'agent-ui-success)
+                   (propertize "⧗ starting" 'face 'agent-ui-muted))
+                 (plist-get widths :state) 0)))))
+
+(defun agent-workspace-remote--agents-lines (project agents width now)
+  "The lines of the agents' box, AGENTS those on PROJECT's machines, at NOW.
+WIDTH columns, each cut to them."
+  (let* ((left (max 16 (- width 10 8 10 8)))
+         (widths (list :machine 10 :agent (/ left 2) :project (- left (/ left 2)) :time 8 :state 10)))
+    (mapcar (lambda (line) (agent-ui-truncate line width))
+            (append (list (propertize
+                           (agent-workspace-remote--line
+                            (cl-loop for (title key) in '(("Machine" :machine) ("Agent" :agent) ("Project" :project)
+                                                          ("Time" :time) ("State" :state))
+                                     collect (list title (plist-get widths key))))
+                           'face 'bold)
+                          (agent-workspace-remote--rule width))
+                    (mapcar (lambda (agent) (agent-workspace-remote--agent-line project agent widths now)) agents)))))
+
 ;; ====== ITS COMPONENTS ======
 
 (defun agent-workspace-remote--box (title lines)
@@ -563,6 +615,7 @@ WIDTH columns, each cut to them."
          (problems (plist-get (gethash project agent-workspace-remote--readings) :problems))
          (jobs (agent-workspace-remote--jobs rows))
          (tally (agent-workspace-remote--tally jobs))
+         (agents (agent-workspace-remote--agents rows))
          (width (- (plist-get ctx :width) 4))
          (now (float-time)))
     (cl-flet ((text (string face) (list :type "text" :text (propertize string 'face face))))
@@ -574,6 +627,9 @@ WIDTH columns, each cut to them."
                 (format "Jobs · %d on remote machines%s" (car tally)
                         (if (zerop (cdr tally)) "" (format ", %d waiting" (cdr tally))))
                 (agent-workspace-remote--jobs-lines project jobs width now))))
+       (when agents
+         (list (agent-workspace-remote--box (format "Agents · %d on remote machines" (length agents))
+                                            (agent-workspace-remote--agents-lines project agents width now))))
        (mapcar (lambda (problem) (text problem 'agent-ui-warning)) problems)
        (when (and (cdr rows) (not (bound-and-true-p server-process)))
          (list (text "The remote machines are read through this Emacs's server: M-x server-start" 'agent-ui-warning)))
@@ -583,7 +639,7 @@ WIDTH columns, each cut to them."
 ;; ====== SHOWN ======
 
 (define-derived-mode agent-workspace-remote-machines-mode special-mode "Machines"
-  "This computer, the project's machines and the jobs on them.
+  "This computer, the project's machines, the jobs and the agents on them.
 In their pane on a crew's stage.")
 
 (defun agent-workspace-remote--pane-shown (project)

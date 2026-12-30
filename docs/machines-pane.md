@@ -4,7 +4,7 @@ The crew's app shows what each of the project's machines is doing, your own comp
 its pane.
 
 ```
-▾ M machines · 3 up · 6 jobs, 2 waiting · 1 unreachable                ⚠ buildbox: disk 94% full
+▾ M machines · 3 up · 6 jobs, 2 waiting · 2 agents · 1 unreachable     ⚠ buildbox: disk 94% full
 ```
 
 `H` opens the pane from anywhere in the app. So do `RET`, `TAB` or a click on its bar, and
@@ -50,6 +50,12 @@ Under the machines are [the jobs on them](machines.md#the-jobs-on-them), of ever
 
 The command of a job you cancel ends with the [exit status](run.md#its-exit-status) 130, and says that you cancelled it.
 Only you can cancel a job: an agent stops its own by interrupting its command.
+
+## Its agents
+
+Under the jobs are [the agents on the machines](machines.md#how-many-agents-at-once), of every project and computer: each
+one's name, its project, and for how long it has been there. They're not counted as jobs. There's no key to cancel one:
+the crew's own keys put it to sleep or stop it.
 
 ## Its colours
 

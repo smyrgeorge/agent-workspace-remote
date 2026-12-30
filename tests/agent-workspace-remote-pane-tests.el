@@ -128,6 +128,35 @@ JOBS: (ID STATE AGE COMMAND AGENT) each, of this computer."
       (should-not (memq 'agent-ui-warning (agent-workspace-remote-test-pane--face text "91%")))
       (should (memq 'agent-ui-error (agent-workspace-remote-test-pane--face text "✖"))))))
 
+(ert-deftest agent-workspace-remote-pane/agents ()
+  "The agents on the machines are apart from the jobs, with nothing to cancel."
+  (let* ((rows (agent-workspace-remote-test-pane--rows))
+         (reading (plist-get (nth 2 rows) :reading))
+         (now (float-time)))
+    (plist-put reading :agents
+               (list (list :id "c1" :state 'runs :since (- now 252) :command "ken" :computer (system-name)
+                           :folder "/x/project" :agent "ken")
+                     (list :id "c2" :state 'starts :since (- now 3) :command "small-agent --acp" :computer "laptop.example"
+                           :folder "/x/site" :agent nil)))
+    (agent-workspace-remote-test-pane--with rows
+      (should (equal (car (agent-workspace-remote--pane-line agent-workspace-remote-test-pane--project))
+                     "3 up · 3 jobs, 1 waiting · 2 agents · 1 unreachable"))
+      (let ((text (agent-workspace-remote-test-pane--draw 110)))
+        (agent-workspace-remote-test-pane--has
+         text "Jobs · 1 on remote machines, 1 waiting" "Agents · 2 on remote machines"
+         "Machine +Agent +Project +Time +State"
+         "heavy +ken +project +4m 12s +▶ running" "heavy +small-agent --acp +site, on laptop +.* ⧗ starting"
+         "RET a job's output")
+        (with-temp-buffer
+          (insert text)
+          (goto-char (point-min))
+          (search-forward "4m 12s" nil nil 2)
+          (should-not (string-search "[Cancel]" (buffer-substring (line-beginning-position) (line-end-position))))
+          (should-error (agent-workspace-remote--job-at) :type 'user-error)))
+      (dolist (width '(200 86 70 50 40))
+        (dolist (line (split-string (agent-workspace-remote-test-pane--draw width) "\n"))
+          (should (<= (string-width line) width)))))))
+
 (ert-deftest agent-workspace-remote-pane/widths ()
   "Whatever the width, no line is wider, in a terminal or with images."
   (agent-workspace-remote-test-pane--with (agent-workspace-remote-test-pane--rows)

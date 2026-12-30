@@ -64,6 +64,7 @@ A reading every half second.  Nothing is read any more after it."
                                      ("memory" . "48 64") ("disk" . "94 6")
                                      ("job" . "runs\t252\tab12\tmake test (from 2026-12-29 08:00)\tlaptop\t/x/y\tken")
                                      ("job" . "waits\t?\tcd34\tmake\tlaptop\t/x/z\t")
+                                     ("agent" . "starts\t3\tef56\tsam (from 2026-12-29 08:00)\tlaptop\t/x/app\tsam")
                                      ;; Not ours.
                                      ("job" . "runs\t1\t../x\tmake\tlaptop\t/x/z\t") ("job" . "runs")
                                      ("memory" . "1 2 3") ("load" . "high") ("other" . "1")))
@@ -72,6 +73,8 @@ A reading every half second.  Nothing is read any more after it."
                          (plist-get reading :load) (plist-get reading :memory) (plist-get reading :disk))
                    '("Linux" 32 91 29.4 (48 64) (94 6))))
     (should (= 75 (agent-workspace-remote--memory-percent reading)))
+    (should (equal (plist-get reading :agents)
+                   '((:id "ef56" :state starts :since 997 :command "sam" :computer "laptop" :folder "/x/app" :agent "sam"))))
     (should (= 94 (agent-workspace-remote--disk-percent reading)))
     (should (equal (plist-get reading :jobs)
                    '((:id "ab12" :state runs :since 748 :command "make test" :computer "laptop" :folder "/x/y" :agent "ken")

@@ -25,7 +25,7 @@
 
 ;; The figures of a project's machines and of this computer, for the crew's
 ;; Machines pane (agent-workspace-remote-pane.el): its processors' use, load,
-;; memory, disk and jobs, every 5 seconds while the pane is shown and never
+;; memory, disk, jobs and agents, every 5 seconds while the pane is shown and never
 ;; else.
 ;;
 ;; A process for each of them, `agent-workspace-remote watch', which says
@@ -109,11 +109,13 @@ A plist, changed in place:
 
 (defun agent-workspace-remote--job-read (text now)
   "The job of TEXT, `watch's line of one after its \"job\", at NOW, or nil.
-A plist: :state (`runs' or `waits'), :since (nil: not known), :id,
-:command, :computer, :folder and :agent (nil: a person's)."
+Or the agent, after \"agent\": its :folder is its project's.
+A plist: :state (`runs' or `waits', an agent's `runs' or `starts'),
+:since (nil: not known), :id, :command, :computer, :folder and :agent (nil:
+a person's)."
   (pcase (split-string text "\t")
     (`(,state ,seconds ,id ,command ,computer ,folder ,agent)
-     (when (and (member state '("runs" "waits")) (string-match-p "\\`[A-Za-z0-9]+\\'" id))
+     (when (and (member state '("runs" "waits" "starts")) (string-match-p "\\`[A-Za-z0-9]+\\'" id))
        (list :id id :state (intern state)
              :since (when-let* ((seconds (agent-workspace-remote--numbers seconds 1))) (- now (car seconds)))
              ;; When it came is in it for a person to read.
@@ -124,7 +126,7 @@ A plist: :state (`runs' or `waits'), :since (nil: not known), :id,
 (defun agent-workspace-remote--reading-line (reading key text now)
   "READING with what `watch' said of KEY, TEXT, at NOW: another plist.
 :system (\"Linux\"), :cores, :cpu (%), :load, :memory (USED TOTAL) and
-:disk (USED FREE), in KB, and :jobs.  What isn't as it should be is left
+:disk (USED FREE), in KB, :jobs and :agents.  What isn't as it should be is left
 out: a machine's text is whoever's runs there."
   (pcase key
     ("system" (plist-put reading :system (truncate-string-to-width text 12)))
@@ -137,9 +139,11 @@ out: a machine's text is whoever's runs there."
        (if (and numbers (> (+ (car numbers) (cadr numbers)) 0) (or (equal key "disk") (> (cadr numbers) 0)))
            (plist-put reading (intern (concat ":" key)) numbers)
          reading)))
-    ("job" (if-let* ((job (agent-workspace-remote--job-read text now)))
-               (plist-put reading :jobs (append (plist-get reading :jobs) (list job)))
-             reading))
+    ((or "job" "agent")
+     (let ((list (if (equal key "job") :jobs :agents)))
+       (if-let* ((job (agent-workspace-remote--job-read text now)))
+           (plist-put reading list (append (plist-get reading list) (list job)))
+         reading)))
     (_ reading)))
 
 (defun agent-workspace-remote--memory-percent (reading)
