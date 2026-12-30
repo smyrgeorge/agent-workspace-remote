@@ -33,12 +33,15 @@
 ;;   sh -c 'trap "" PIPE; exec "$@" 6<&0 7>&2 </dev/null' sh
 ;;      EMACS -Q --batch -l agent-workspace-remote-turns.el
 ;;      -f agent-workspace-remote-turns --
-;;      PROGRAM MACHINE FOLDER PROJECT TURN-END QUIET ENV... -- COMMAND ARG...
+;;      PROGRAM MACHINE FOLDER PROJECT TURN-END QUIET REGEXP COUNT ENV...
+;;      -- COMMAND ARG...
 ;;
 ;; PROGRAM is bin/agent-workspace-remote, which runs COMMAND on MACHINE in
-;; FOLDER's worktree there (its `agent') and syncs it (`send', `bring').
-;; TURN-END and QUIET: see `agent-workspace-remote-turns--end-key' and
-;; `agent-workspace-remote-turns--quiet'.  ENV: the variables COMMAND gets.
+;; FOLDER's worktree there (its `agent'), syncs it (`send', `bring') and lists
+;; what runs there (`background').  TURN-END, QUIET, REGEXP and COUNT: see
+;; `agent-workspace-remote-turns--end-key', `agent-workspace-remote-turns--quiet',
+;; `agent-workspace-remote-turns--regexp' and
+;; `agent-workspace-remote-turns--file'.  ENV: the variables COMMAND gets.
 ;; What it reads is on the descriptor 6, as an Emacs without a window reads
 ;; its own input only a line at a time, everything else waiting; 7 is where
 ;; errors go.  Without PIPE ignored, an agent that ends as it's written to
@@ -62,6 +65,13 @@
 ;;
 ;; While a sync runs, what comes from either side waits, in its order.
 ;;
+;; As a turn ends, the commands that the agent left running there are counted
+;; (THE COMMANDS IT LEFT RUNNING), and how many is in the file COUNT before
+;; your Emacs learns that the turn is over.  While some run, the machine has
+;; the files, which they may change: the next prompt goes to the agent with
+;; nothing sent before it.  They're counted again every few seconds, and once
+;; they're over, their work is brought back, and only then does COUNT say so.
+;;
 ;; It needs nothing but Emacs: neither agent-workspace nor the rest of this
 ;; package is loaded in it.
 
@@ -72,7 +82,7 @@
 (require 'subr-x)
 
 (defvar agent-workspace-remote-turns--sync nil
-  "How a sync's command begins, a function: of \"send\" or \"bring\", a list.")
+  "A function: the command of \"send\", \"bring\" or \"background\", a list.")
 
 (defvar agent-workspace-remote-turns--machine nil
   "The name of the machine the agent is on.")
@@ -98,6 +108,31 @@ the turn before: it wouldn't see that the agent works.")
   "How often bringing the work back is tried, if it failed for no fixed reason.
 The connection was lost, say, or another sync of the folder was under way.")
 
+(defvar agent-workspace-remote-turns--regexp nil
+  "What the command line of a command that the agent runs matches.
+See `agent-workspace-kind-command-regexp'.")
+
+(defvar agent-workspace-remote-turns--file nil
+  "The file that says how many commands the agent left running.
+A number, or `unknown'.  Your Emacs reads it.")
+
+(defconst agent-workspace-remote-turns--every '(3 10 30)
+  "Seconds until those commands are counted again.
+The first after a count that changed, the next after each that didn't, the
+last kept: a server left running.  As agent-workspace has it.")
+
+(defvar agent-workspace-remote-turns--commands 0
+  "How many commands the agent left running, as last counted.
+nil if that couldn't be told as its turn ended.")
+(defvar agent-workspace-remote-turns--helpers 'unknown
+  "What ran under the agent before its first prompt: (PID . COMMAND-LINE)s.
+Its own, and its MCP servers: no command of its.")
+(defvar agent-workspace-remote-turns--owed nil
+  "How often the work of a turn that's over wasn't brought back, or nil.
+As commands still ran, it's tried again later.")
+(defvar agent-workspace-remote-turns--look nil "The timer of the next count, or nil.")
+(defvar agent-workspace-remote-turns--looking nil "The count that runs outside a turn, or nil: a list of its own.")
+(defvar agent-workspace-remote-turns--step 0 "How many counts in a row changed nothing.")
 (defvar agent-workspace-remote-turns--agent nil "The process that carries the agent.")
 (defvar agent-workspace-remote-turns--from-here nil "What came from Emacs and waits: lines, or `end'.")
 (defvar agent-workspace-remote-turns--from-there nil
@@ -272,74 +307,227 @@ The agent hasn't got that one, so it's cancelled here: the sync is stopped."
 
 (defun agent-workspace-remote-turns--before (line id)
   "LINE, the prompt ID, starts a turn: the files sent, then LINE.
-What a turn before left there is brought back first (`send --bring')."
+What a turn before left there is brought back first (`send --bring').
+While commands that the agent left running go on, the files there are the
+newer ones: LINE alone."
   (agent-workspace-remote-turns--own-over)
+  (cond
+   ((or (eq agent-workspace-remote-turns--helpers 'unknown) (not agent-workspace-remote-turns--commands))
+    (agent-workspace-remote-turns--before-sync
+     "background" id "What runs on %s couldn't be listed, so the agent didn't get this prompt:\n%s"
+     (lambda (said)
+       (let ((listed (agent-workspace-remote-turns--listed said)))
+         (when (eq agent-workspace-remote-turns--helpers 'unknown)
+           (setq agent-workspace-remote-turns--helpers
+                 (mapcar (lambda (process) (cons (car process) (nth 2 process))) (cdr listed))))
+         (agent-workspace-remote-turns--counted (agent-workspace-remote-turns--count listed)))
+       (agent-workspace-remote-turns--before line id))))
+   ((> agent-workspace-remote-turns--commands 0)
+    (agent-workspace-remote-turns--begin line id))
+   (t
+    (agent-workspace-remote-turns--before-sync
+     "send" id "The files couldn't be sent to %s, so the agent didn't get this prompt:\n%s"
+     (lambda (_said) (agent-workspace-remote-turns--begin line id))))))
+
+(defun agent-workspace-remote-turns--begin (line id)
+  "The agent gets LINE, the prompt ID: its turn begins."
+  (push id agent-workspace-remote-turns--prompts)
+  (agent-workspace-remote-turns--to-agent line))
+
+(defun agent-workspace-remote-turns--before-sync (operation id failed then)
+  "Run OPERATION before the prompt ID, and call THEN with what it said.
+Cancelled meanwhile, or failed, the prompt is answered here.  FAILED: the
+words for that, with the machine and why."
   (agent-workspace-remote-turns--run
-   "send"
+   operation
    (lambda (status said)
-     (cond
-      ((plist-get agent-workspace-remote-turns--syncing :cancelled)
+     (let ((cancelled (plist-get agent-workspace-remote-turns--syncing :cancelled)))
        (setq agent-workspace-remote-turns--syncing nil)
-       (agent-workspace-remote-turns--to-emacs
-        (agent-workspace-remote-turns--text (list :id id :result '(:stopReason "cancelled")))))
-      ((eql status 0)
-       (setq agent-workspace-remote-turns--syncing nil)
-       (push id agent-workspace-remote-turns--prompts)
-       (agent-workspace-remote-turns--to-agent line))
-      (t
-       (setq agent-workspace-remote-turns--syncing nil)
-       (agent-workspace-remote-turns--fail
-        id (format "The files couldn't be sent to %s, so the agent didn't get this prompt:\n%s"
-                   agent-workspace-remote-turns--machine said)))))
+       (cond
+        (cancelled
+         (agent-workspace-remote-turns--to-emacs
+          (agent-workspace-remote-turns--text (list :id id :result '(:stopReason "cancelled")))))
+        ((eql status 0) (funcall then said))
+        (t (agent-workspace-remote-turns--fail id (format failed agent-workspace-remote-turns--machine said))))))
    id))
 
-(defun agent-workspace-remote-turns--after (then &optional tries)
+(defun agent-workspace-remote-turns--after (then)
   "A turn is over: its work brought back, then THEN called.
-With nil, or why the work isn't back.  TRIES: how often it was tried."
+With nil, or why the work isn't back.  The commands that it left running
+are counted first: one that ends in between may still have changed a file."
   (agent-workspace-remote-turns--own-over)
-  (unless tries
-    (setq agent-workspace-remote-turns--over (or agent-workspace-remote-turns--came (float-time))))
+  (setq agent-workspace-remote-turns--over (or agent-workspace-remote-turns--came (float-time)))
+  (agent-workspace-remote-turns--look-over)
+  (setq agent-workspace-remote-turns--step 0)
+  (if (or (not (process-live-p agent-workspace-remote-turns--agent))
+          (eq agent-workspace-remote-turns--helpers 'unknown))
+      ;; They're stopped with it; or it never had a prompt.
+      (progn (agent-workspace-remote-turns--counted 0)
+             (agent-workspace-remote-turns--back then))
+    (agent-workspace-remote-turns--run
+     "background"
+     (lambda (status said)
+       (agent-workspace-remote-turns--counted
+        (and (eql status 0) (agent-workspace-remote-turns--count (agent-workspace-remote-turns--listed said))))
+       (agent-workspace-remote-turns--back then)))))
+
+(defun agent-workspace-remote-turns--back (then &optional tries)
+  "Bring the work of a turn that's over back, and call THEN, as `--after' does.
+TRIES: how often it was tried."
   (agent-workspace-remote-turns--run
    "bring"
    (lambda (status said)
-     (let ((tries (1+ (or tries 0))))
-       ;; 1 is a refusal, which stands until somebody sees to it.
-       (if (and (not (memql status '(0 1))) (< tries agent-workspace-remote-turns--tries))
-           (run-at-time 2 nil #'agent-workspace-remote-turns--after then tries)
+     (let ((tries (1+ (or tries 0)))
+           (left (not (eql agent-workspace-remote-turns--commands 0)))
+           ;; 1 is a refusal, which stands until somebody sees to it.
+           (may-pass (not (memql status '(0 1)))))
+       (if (and may-pass (not left) (< tries agent-workspace-remote-turns--tries))
+           (run-at-time 2 nil #'agent-workspace-remote-turns--back then tries)
          (setq agent-workspace-remote-turns--syncing nil
-               agent-workspace-remote-turns--told (float-time))
+               agent-workspace-remote-turns--told (float-time)
+               ;; What still runs there may have changed a file meanwhile.
+               agent-workspace-remote-turns--owed (and left may-pass 0))
+         (when left (agent-workspace-remote-turns--look-soon))
          (funcall then
-                  (unless (eql status 0)
-                    (format "The turn is over, but its work couldn't be brought back from %s:\n%s\nNothing is lost: it stays there, and your next prompt brings it back first."
-                            agent-workspace-remote-turns--machine said))))))))
+                  (unless (or (eql status 0) agent-workspace-remote-turns--owed)
+                    (agent-workspace-remote-turns--not-back "The turn is over, but its work" said))))))))
+
+(defun agent-workspace-remote-turns--not-back (what said)
+  "That WHAT couldn't be brought back, as it SAID, for a person."
+  (format "%s couldn't be brought back from %s:\n%s\nNothing is lost: it stays there, and your next prompt brings it back first."
+          what agent-workspace-remote-turns--machine said))
 
 (defun agent-workspace-remote-turns--run (operation then &optional prompt)
-  "Run the sync OPERATION, \"send\" or \"bring\", and call THEN once it ended.
-With its status, and what it said.  Until THEN clears
-`agent-workspace-remote-turns--syncing', all that comes waits.  PROMPT: the
-id of the one it's for, which can be cancelled meanwhile."
-  (let ((said (generate-new-buffer " *sync*" t)))
-    (setq agent-workspace-remote-turns--syncing
-          (list :prompt prompt :cancelled nil
-                :process
-                (make-process
-                 :name operation :buffer said :noquery t :connection-type 'pipe :coding 'utf-8-unix
-                 ;; What it says on stderr, alone.
-                 :command (append '("sh" "-c" "exec \"$@\" 2>&1 >/dev/null </dev/null 6<&-" "sh")
-                                  (funcall agent-workspace-remote-turns--sync operation))
-                 :sentinel
-                 (lambda (process _event)
-                   (unless (process-live-p process)
-                     (let ((text (with-current-buffer said (string-trim (buffer-string)))))
-                       (kill-buffer said)
-                       (setq text (replace-regexp-in-string "^agent-workspace-remote: " "" text))
-                       ;; A file left out, say: a notice in the session.  Why it
-                       ;; failed is said by THEN.
-                       (when (and (eql (process-exit-status process) 0) (not (string-empty-p text)))
-                         (message "%s" text))
-                       (funcall then (process-exit-status process)
-                                (if (string-empty-p text) (format "%s failed" operation) text))
-                       (agent-workspace-remote-turns--pump)))))))))
+  "Run OPERATION, as `agent-workspace-remote-turns--start' does, for THEN.
+Until THEN clears `agent-workspace-remote-turns--syncing', all that comes
+waits.  PROMPT: the id of the one it's for, which can be cancelled meanwhile."
+  (setq agent-workspace-remote-turns--syncing
+        (list :prompt prompt :cancelled nil :process (agent-workspace-remote-turns--start operation then))))
+
+(defun agent-workspace-remote-turns--start (operation then)
+  "Run OPERATION, a sync or \"background\", and call THEN once it ended.
+With its status, and what it said.  Return its process."
+  (let ((said (generate-new-buffer " *sync*" t))
+        (lists (equal operation "background")))
+    (make-process
+     :name operation :buffer said :noquery t :connection-type 'pipe :coding 'utf-8-unix
+     ;; What a sync says on stderr, alone.
+     :command (append (list "sh" "-c" (format "exec \"$@\" 2>&1 %s </dev/null 6<&-" (if lists "" ">/dev/null")) "sh")
+                      (funcall agent-workspace-remote-turns--sync operation))
+     :sentinel
+     (lambda (process _event)
+       (unless (process-live-p process)
+         (let ((text (with-current-buffer said (string-trim (buffer-string)))))
+           (kill-buffer said)
+           (setq text (replace-regexp-in-string "^agent-workspace-remote: " "" text))
+           ;; A file left out, say: a notice in the session.  Why it failed is
+           ;; said by THEN.
+           (when (and (eql (process-exit-status process) 0) (not lists) (not (string-empty-p text)))
+             (message "%s" text))
+           (funcall then (process-exit-status process)
+                    (if (and (string-empty-p text) (not lists)) (format "%s failed" operation) text))
+           (agent-workspace-remote-turns--pump)))))))
+
+;; ====== THE COMMANDS IT LEFT RUNNING ======
+
+(defun agent-workspace-remote-turns--listed (text)
+  "What `background' listed in TEXT: the agents' pids, then the processes.
+\(AGENTS (PID PARENT COMMAND-LINE)...), all of them strings."
+  (let (agents processes)
+    (dolist (line (split-string text "\n" t))
+      (cond ((string-match "\\`agent \\([0-9]+\\)\\'" line) (push (match-string 1 line) agents))
+            ((string-match "\\`process \\([0-9]+\\) \\([0-9]+\\) \\(.*\\)" line)
+             (push (list (match-string 1 line) (match-string 2 line) (match-string 3 line)) processes))))
+    (cons agents processes)))
+
+(defun agent-workspace-remote-turns--count (listed)
+  "How many commands of the agent's are in LISTED, which `--listed' returned.
+As agent-workspace counts one's here: not its helpers, nor what a command
+itself started."
+  (let ((above (car listed)) (count 0) (case-fold-search nil))
+    (while above
+      (let (next)
+        (pcase-dolist (`(,pid ,parent ,args) (cdr listed))
+          (when (member parent above)
+            (if (and (string-match-p agent-workspace-remote-turns--regexp args)
+                     (not (member (cons pid args) agent-workspace-remote-turns--helpers)))
+                (cl-incf count)
+              (push pid next))))
+        (setq above next)))
+    count))
+
+(defun agent-workspace-remote-turns--counted (commands)
+  "The agent left COMMANDS running, nil if that's not known: said to your Emacs."
+  (setq agent-workspace-remote-turns--step
+        (if (equal commands agent-workspace-remote-turns--commands) (1+ agent-workspace-remote-turns--step) 0)
+        agent-workspace-remote-turns--commands commands)
+  (let ((part (concat agent-workspace-remote-turns--file ".part")))
+    (with-file-modes #o700
+      ;; A system may empty its temp folder.
+      (make-directory (file-name-directory part) t)
+      (write-region (format "%s\n" (or commands "unknown")) nil part nil 'silent)
+      (rename-file part agent-workspace-remote-turns--file t))))
+
+(defun agent-workspace-remote-turns--look-over ()
+  "Count no more until the next turn's end."
+  (when agent-workspace-remote-turns--look
+    (cancel-timer agent-workspace-remote-turns--look))
+  (setq agent-workspace-remote-turns--look nil
+        agent-workspace-remote-turns--looking nil))
+
+(defun agent-workspace-remote-turns--look-soon ()
+  "Count the commands again in a few seconds."
+  (agent-workspace-remote-turns--look-over)
+  (setq agent-workspace-remote-turns--look
+        (run-at-time (or (nth agent-workspace-remote-turns--step agent-workspace-remote-turns--every)
+                         (car (last agent-workspace-remote-turns--every)))
+                     nil #'agent-workspace-remote-turns--look-now)))
+
+(defun agent-workspace-remote-turns--look-now ()
+  "Count the commands, unless a turn runs: its end does.
+What comes meanwhile doesn't wait."
+  (cond
+   ((or agent-workspace-remote-turns--prompts agent-workspace-remote-turns--own))
+   (agent-workspace-remote-turns--syncing (agent-workspace-remote-turns--look-soon))
+   (t
+    (let ((this (list 'look)))
+      (setq agent-workspace-remote-turns--looking this)
+      (agent-workspace-remote-turns--start
+       "background"
+       (lambda (status said)
+         ;; A turn may have ended since, which counted them later than this.
+         (when (eq this agent-workspace-remote-turns--looking)
+           (agent-workspace-remote-turns--looked
+            (and (eql status 0) (agent-workspace-remote-turns--count (agent-workspace-remote-turns--listed said)))))))))))
+
+(defun agent-workspace-remote-turns--looked (commands)
+  "COMMANDS are left, nil if the machine didn't answer: the last count stays.
+None: their work is brought back, and then it's said that they're over."
+  (cond
+   ((or agent-workspace-remote-turns--prompts agent-workspace-remote-turns--own))
+   ((or (not commands) agent-workspace-remote-turns--syncing) (agent-workspace-remote-turns--look-soon))
+   (t
+    (when (> commands 0) (agent-workspace-remote-turns--counted commands))
+    (if (or (zerop commands) agent-workspace-remote-turns--owed)
+        (agent-workspace-remote-turns--run
+         "bring" (lambda (status said) (agent-workspace-remote-turns--left-back commands status said)))
+      (agent-workspace-remote-turns--look-soon)))))
+
+(defun agent-workspace-remote-turns--left-back (commands status said)
+  "The work there was brought back with STATUS, COMMANDS still running.
+SAID: what the sync said.  No answer waits for it: why it isn't back is a
+notice in the session."
+  (let ((tries (1+ (or agent-workspace-remote-turns--owed 0))))
+    (setq agent-workspace-remote-turns--syncing nil
+          agent-workspace-remote-turns--owed (unless (memql status '(0 1)) tries))
+    (if (or (> commands 0)
+            (and agent-workspace-remote-turns--owed (< tries agent-workspace-remote-turns--tries)))
+        (agent-workspace-remote-turns--look-soon)
+      (setq agent-workspace-remote-turns--owed nil)
+      (unless (eql status 0)
+        (message "%s" (agent-workspace-remote-turns--not-back
+                       "The commands that the agent left running are over, but their work" said)))
+      (agent-workspace-remote-turns--counted 0))))
 
 ;; ====== A TURN IT STARTED BY ITSELF ======
 
@@ -416,12 +604,13 @@ said as the agent's own words are."
 
 (defun agent-workspace-remote-turns--ended ()
   "The agent's process ended: the work of a turn cut off back, then this ends.
-With its status."
+That of the commands it left running too.  With its status."
   (let ((end (lambda (&optional why)
                (when why (message "%s" why))
                ;; 256 is Emacs's own, of one that it couldn't write to: 0 to a shell.
                (kill-emacs (min 255 (process-exit-status agent-workspace-remote-turns--agent))))))
-    (if (or agent-workspace-remote-turns--prompts agent-workspace-remote-turns--own)
+    (if (or agent-workspace-remote-turns--prompts agent-workspace-remote-turns--own
+            (not (eql agent-workspace-remote-turns--commands 0)))
         (agent-workspace-remote-turns--after end)
       (funcall end))))
 
@@ -430,7 +619,7 @@ With its status."
 For an Emacs without a window, its arguments as the top of this file has
 them."
   (pcase-let* ((args (if (equal (car command-line-args-left) "--") (cdr command-line-args-left) command-line-args-left))
-               (`(,program ,machine ,folder ,project ,end-key ,quiet . ,rest) args)
+               (`(,program ,machine ,folder ,project ,end-key ,quiet ,regexp ,count . ,rest) args)
                (variables (seq-take-while (lambda (arg) (not (equal arg "--"))) rest))
                (command (nthcdr (1+ (length variables)) rest))
                (where (list "--folder" folder "--project" project)))
@@ -438,9 +627,14 @@ them."
           agent-workspace-remote-turns--machine machine
           agent-workspace-remote-turns--end-key (unless (string-empty-p end-key) (intern (concat ":" end-key)))
           agent-workspace-remote-turns--quiet (string-to-number quiet)
+          agent-workspace-remote-turns--regexp regexp
+          agent-workspace-remote-turns--file count
           agent-workspace-remote-turns--sync
           (lambda (operation)
-            (append (list program operation) where (when (equal operation "send") (list "--machine" machine "--bring"))))
+            (append (list program operation) where
+                    (pcase operation
+                      ("send" (list "--machine" machine "--bring"))
+                      ("background" (list "--machine" machine)))))
           agent-workspace-remote-turns--agent
           (make-process
            :name "agent" :noquery t :connection-type 'pipe :coding 'no-conversion
@@ -452,6 +646,8 @@ them."
            :sentinel (lambda (process _event)
                        (unless (process-live-p process)
                          (agent-workspace-remote-turns--add-there 'end)))))
+    (agent-workspace-remote-turns--counted 0)
+    (add-hook 'kill-emacs-hook (lambda () (ignore-errors (delete-file count))))
     (make-process
      :name "emacs" :noquery t :connection-type 'pipe :coding 'no-conversion
      :command '("sh" "-c" "exec cat <&6 6<&-")

@@ -51,6 +51,26 @@ One side has the files at a time ([An agent's worktree](worktree.md)):
   the turn syncs nothing.
 - **At [`finish`](crew-commands.md)** its work comes back first, so whoever has the issue next finds it.
 
+## Commands it leaves running
+
+A turn can end with a command still running on the machine, a build say. The agent is then
+[waiting on it](https://github.com/smyrgeorge/agent-workspace/blob/main/docs/agents.md#waiting-on-its-background-work),
+as an agent here is, and gets no issue. The same commands count as here: not what ran under the agent before its first
+prompt, nor what a command itself started.
+
+- **The machine has the files meanwhile,** as the command may change them. What's there as the turn ends comes back, but
+  nothing is sent there.
+- **A prompt you send meanwhile** goes to the agent at once, with no sync before it. What you changed here since doesn't
+  go there: leave the worktree here alone, as during a turn.
+- **Once they're over,** or at the end of the agent's next turn, their work comes back. Only then is the agent free.
+- **They're counted** as a turn ends, then every 3 seconds, and every 10, then every 30, while nothing changes. Emacs
+  doesn't wait for it.
+- **With the connection lost,** the last count stays until the machine answers again.
+- **Another branch opened here meanwhile,** or a file changed: their work can't come back over that. The session says why,
+  nothing is changed on either side, and the work stays on the machine. Undo what changed here, then send a prompt.
+
+`agent-workspace-remote background --machine buildbox`, in the worktree, lists what runs under its agent there.
+
 ## When a sync fails
 
 Its session says why, and no work is lost:
@@ -71,7 +91,6 @@ started. What a turn that's cut off had done stays there, and comes back as the 
 
 - **A path in what it says is one on the machine:** it doesn't open here as a link. The project's main checkout isn't
   there, only its branch.
-- **A command that it leaves running in the background** isn't noticed: the crew sees the agent as free.
 - **A heavy command that it runs itself** takes no job's place on the machine, and waits for none
   ([`max_jobs`](machines.md#how-many-jobs-at-once)).
 - **Its role's other repositories** aren't sent.

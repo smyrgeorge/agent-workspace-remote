@@ -306,6 +306,25 @@ JOBS: (ID STATE AGE COMMAND AGENT) each, of this computer."
       (should (equal "x" (agent-workspace-remote-pane-tests--output run)))
       (should (< (best run) (* 10 (best ordinary)))))))
 
+(ert-deftest agent-workspace-remote-pane/commands-on-machines ()
+  "This computer's commands are those of the agents here, not on a machine."
+  (let* ((agent-workspace-remote--commands (make-hash-table :test #'eq))
+         (file (make-temp-file "left"))
+         (here (agent-workspace--make-agent :name "ada" :state 'waiting))
+         (there (agent-workspace--make-agent :name "bob" :state 'waiting :buffer (current-buffer))))
+    (cl-letf (((symbol-function 'agent-workspace-agents) (lambda (_project) (list here there)))
+              ((symbol-function 'agent-workspace-background-commands) (lambda (_project) 5)))
+      (should-not (agent-workspace-remote--commands-left there file))
+      (should (= (agent-workspace-remote--commands-here "/p/") 5))
+      (write-region "3\n" nil file nil 'silent)
+      (should (= (agent-workspace-remote--commands-left there file) 3))
+      (should (= (agent-workspace-remote--commands-here "/p/") 2))
+      (write-region "unknown\n" nil file nil 'silent)
+      (should-not (agent-workspace-remote--commands-left there file))
+      ;; Its next session runs here.
+      (setf (agent-workspace-agent-buffer there) nil)
+      (should (= (agent-workspace-remote--commands-here "/p/") 5)))))
+
 (provide 'agent-workspace-remote-pane-tests)
 
 ;;; agent-workspace-remote-pane-tests.el ends here

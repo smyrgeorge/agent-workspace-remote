@@ -89,6 +89,14 @@
 #                                since it was sent. What git ignores stays there.
 #                                Both can be run again after a failure: nothing
 #                                is lost (docs/worktree.md).
+#   agent-workspace-remote background --machine NAME [--folder DIR]
+#                                [--project DIR]
+#                                What runs there under the agents in DIR's
+#                                worktree, a line each: "process PID PARENT
+#                                COMMAND LINE", after "agent PID" for each
+#                                agent. Nothing: no agent runs in it. For the
+#                                crew, which counts the commands that an agent
+#                                left running.
 #   agent-workspace-remote machines [--on LABEL] [--project DIR]
 #                                The project's machines (those with LABEL) as
 #                                JSON: {"project", "machines": [{"name",
@@ -1724,6 +1732,8 @@ stop_job() {  # the job stopped on $host, if it was begun, as this command ends 
 #                            read while it's written over may be cut off, and
 #                            then the two aren't the same
 #   closed                   the end of its input came
+#   work                     the worktree it runs in, from the home folder, or
+#                            an empty line (background_script)
 #   bin/, asks/              the crew's commands for it, and what it asked them
 #                            for (WHAT AN AGENT ASKS FOR)
 #   in.pipe, out.pipe, err.pipe
@@ -1948,6 +1958,7 @@ main() {
     mkfifo "$dir/in.pipe" "$dir/out.pipe" "$dir/err.pipe" "$dir/fed" "$dir/wake" && crew_commands && cd "$dir/files" ||
     no "~/$copy/runs can't be written"
   [ -z "$work" ] || cd "$HOME/$work" || no "the worktree isn't there, in ~/$work: send it first"
+  printf '%s\n' "$work" >"$dir/work"
   # In one step, for whoever reads it.
   { head -n 4 "$HOME/$ticket" && printf 'running\n%s\n' "$(date +%s)" && sed -n 7p "$HOME/$ticket"; } >"$dir/ticket" 2>/dev/null &&
     mv -f "$dir/ticket" "$HOME/$ticket" || no "another agent took its place"
@@ -2318,6 +2329,85 @@ agent() {
   # As when it's interrupted: it was stopped from here.
   [ "$end" != closed ] || exit 130
   exit "$status"
+}
+
+# ====== WHAT IT LEFT RUNNING ======
+
+# What runs under the agents in the worktree $work: "RUN agent PID" for each
+# agent, "RUN process PID PARENT ARGS" for what runs under one, at any depth,
+# and "RUN end". Which of them count is for whoever asked.
+background_script() {
+  assigned run "$run"
+  assigned work "$work"
+  assigned runs "$root/agents/runs"
+  cat <<'EOS'
+main() {
+  LC_ALL=C; export LC_ALL
+  cd || exit 1
+  # Whole lines: not every ps has -w, and one without it cuts none.
+  all=$(ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null) || all=$(ps -A -o pid= -o ppid= -o args=) || exit 1
+  agents=''
+  for dir in "$runs"/*; do
+    # Its shell there runs: its number isn't another process's by now.
+    case $all in *" aw-remote-job-${dir##*/}"*) ;; *) continue ;; esac
+    [ -s "$dir/pid" ] && [ "$(cat "$dir/work" 2>/dev/null)" = "$work" ] || continue
+    agents="$agents $(cat "$dir/pid")"
+  done
+  printf '%s\n' "$all" | awk -v run="$run" -v agents="$agents" '
+    {
+      pid = $1; above = $2
+      if (pid !~ /^[0-9]+$/ || above !~ /^[0-9]+$/) next
+      sub(/^ *[0-9]+ +[0-9]+ */, "")
+      parent[pid] = above; args[pid] = $0
+    }
+    END {
+      n = split(agents, names, " ")
+      for (i = 1; i <= n; i++) if (names[i] in parent) { ours[names[i]] = 1; print run " agent " names[i] }
+      do {
+        more = 0
+        for (pid in parent) {
+          if ((pid in ours) || !(parent[pid] in ours)) continue
+          ours[pid] = more = 1
+          print run " process " pid " " parent[pid] " " args[pid]
+        }
+      } while (more)
+      print run " end"
+    }'
+}
+{ main; }
+EOS
+}
+
+background() {
+  local usage='agent-workspace-remote background --machine NAME [--folder DIR] [--project DIR]'
+  local project="" folder=. trusted="" work
+  while [ $# -gt 0 ]; do
+    case $1 in --machine=*|--folder=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in
+      --machine|--folder|--project)
+        [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
+        case $1 in --machine) machine=$2 ;; --folder) folder=$2 ;; --project) project_is "$2" ;; esac
+        shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      *) fail "background: unknown argument \"$1\"; $usage" ;;
+    esac
+  done
+  [ -n "$machine" ] || fail "background: on which machine? $usage"
+  new_tmp
+  run=${tmp##*.}
+  names_here
+  work=$copy/files
+  share_connection
+  ask check "$project" "$machine"
+  read -r machine host trusted _ <<<"$(tail -n +3 "$asked/reply")"
+  [ "$trusted" = trusted ] || fail "$machine isn't trusted yet: M-x agent-workspace-remote-trust"
+  connected "what runs there isn't known"
+  background_script >"$tmp/background"
+  on_host "$tmp/background" "aw-remote-background-$run" >"$tmp/found.raw" 2>"$tmp/ssh" && grep -q "^$run end\$" "$tmp/found.raw" || {
+    grep -v "$mux_noise" "$tmp/ssh" | plain_text >&2
+    fail "$machine: what runs there can't be listed"
+  }
+  sed -n -e "/^$run end\$/d" -e "s/^$run //p" "$tmp/found.raw" | plain_text
 }
 
 # ====== WHAT AN AGENT ASKS FOR ======
@@ -4526,10 +4616,11 @@ case $1 in
   agent) shift; agent "$@" ;;
   send) shift; send "$@" ;;
   bring) shift; bring "$@" ;;
+  background) shift; background "$@" ;;
   machines) shift; machines "$@" ;;
   check) shift; check "$@" ;;
   watch) shift; watch "$@" ;;
   output) shift; output "$@" ;;
   cancel) shift; cancel "$@" ;;
-  *) fail "unknown operation \"$1\"; operations: run, agent, send, bring, machines, check, watch, output, cancel" ;;
+  *) fail "unknown operation \"$1\"; operations: run, agent, send, bring, background, machines, check, watch, output, cancel" ;;
 esac

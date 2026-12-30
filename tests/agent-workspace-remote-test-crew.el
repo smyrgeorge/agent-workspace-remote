@@ -47,13 +47,18 @@ while IFS= read -r line; do
       if [ -e \"$HOME/signed-out\" ]; then
         say \"\\\"id\\\":$id,\\\"error\\\":{\\\"code\\\":-32000,\\\"message\\\":\\\"Authentication required\\\"}\"
       else
+        # A helper, as an MCP server is.
+        sh -c 'while :; do sleep 1; done; true' >/dev/null 2>&1 </dev/null &
         answer '{\"sessionId\":\"s1\"}'
       fi ;;
     *'\"method\":\"session/prompt\"'*)
       printf '%s\\n' \"$line\" >>\"$HOME/prompts\"
-      command=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"text\":\"\\(sh\\|later\\): \\([^\"]*\\)\".*/\\1 \\2/p')
+      command=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"text\":\"\\(sh\\|later\\|left\\): \\([^\"]*\\)\".*/\\1 \\2/p')
       case $command in
         sh*) run \"${command#sh }\"; answer '{\"stopReason\":\"end_turn\"}' ;;
+        left*)
+          sh -c \"${command#left }; true\" >/dev/null 2>&1 </dev/null &
+          answer '{\"stopReason\":\"end_turn\"}' ;;
         later*)
           answer '{\"stopReason\":\"end_turn\"}'
           sleep 3
@@ -108,7 +113,9 @@ Its machine is trusted, unless BODY starts with :not-trusted."
                        (agent-workspace-remote-test-environment (agent-workspace-remote-test-machine-path machine))))
               (agent-shell-mock-agent-acp-command (list agent-workspace-remote-test-crew--program))
               (agent-workspace-kinds
-               '((small :config agent-shell-mock-agent-make-agent-config :claude-code t)))
+               '((small :config agent-shell-mock-agent-make-agent-config :claude-code t
+                       ;; Its commands are a shell's, as another kind's.
+                       :command-regexp nil)))
               (agent-workspace-kind 'small)
               (agent-workspace-loop nil)
               (agent-workspace-remote--trust-file (make-temp-file "trusted")))

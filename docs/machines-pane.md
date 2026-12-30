@@ -21,7 +21,8 @@ Your computer is first, then the machines [the project lists](machines.md#the-li
 | Disk | How full the disk of its home folder is, and what's free there |
 | Jobs | The jobs that run there, of the most it takes at once (`max_jobs`), and those that wait |
 
-- **Your computer's jobs** are the commands that the crew's agents left running in the background, and wait on.
+- **Your computer's jobs** are the commands that the crew's agents left running in the background here, and wait
+  on. Those of [an agent on a machine](crew-agents.md#commands-it-leaves-running) aren't counted.
 - **In the warning colour:** a disk or a memory that's 85% full or more. The bar names it too.
 - **A machine that doesn't answer** is `unreachable`, with when it was last seen. It's tried again by itself.
 - **A machine you don't trust yet** is listed, and not connected to. `[Trust…]` shows it to you and asks, as

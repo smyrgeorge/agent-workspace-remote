@@ -15,7 +15,7 @@ over SSH, for its heavy jobs and its agents. It's being built: [what works now](
   what happens if it drops, stopping a job, its time limit, the files it sends and brings back, the folder's copy, its
   exit status.
 - [A crew's agents on another machine](crew-agents.md): `runs-on` in a role's file, setting up a machine for agents, their
-  files synced around each turn, a sync that fails, what they can't do yet.
+  files synced around each turn, the commands they leave running, a sync that fails, what they can't do yet.
 - [Running an agent on another machine](agent.md): `agent-workspace-remote agent`, a program there whose input and output
   are here, what happens if the connection drops, stopping it, its exit status.
 - [The crew's commands on another machine](crew-commands.md): what an agent there may ask for of `agent-workspace`, `bd`

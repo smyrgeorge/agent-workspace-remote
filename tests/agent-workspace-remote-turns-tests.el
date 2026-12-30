@@ -26,7 +26,7 @@ case $1 in
     kill $! 2>/dev/null
     exit \"$(cat status)\" ;;
 esac
-echo \"$1\" >>syncs
+if [ \"$1\" = background ]; then cat listed; else echo \"$1\" >>syncs; fi
 if [ -e \"hold-$1\" ]; then
   trap 'echo stopped >>syncs; exit 130' TERM
   while [ -e \"hold-$1\" ]; do sleep 0.05; done
@@ -37,7 +37,8 @@ echo \"agent-workspace-remote: the $1 failed λ\" >&2
 echo done >>\"failed-$1\"
 exit \"$status\"
 "
-  "The command: `agent' has what the test says, a sync does as it's told.")
+  "The command: `agent' has what the test says, a sync does as it's told.
+`background' lists what the test says.")
 
 (defvar agent-workspace-remote-turns-tests--dir nil "The stand-in's folder, while a test runs.")
 (defvar agent-workspace-remote-turns-tests--process nil "The Emacs between, while a test runs.")
@@ -128,6 +129,7 @@ exit \"$status\"
      (agent-workspace-remote-turns-tests--put "remote" agent-workspace-remote-turns-tests--stand-in)
      (set-file-modes (agent-workspace-remote-turns-tests--file "remote") #o755)
      (agent-workspace-remote-turns-tests--put "status" "0")
+     (agent-workspace-remote-turns-tests--put "listed" "agent 1\n")
      (when agent-workspace-remote-turns-tests--deaf
        (agent-workspace-remote-turns-tests--put "deaf"))
      (call-process "mkfifo" nil nil nil (agent-workspace-remote-turns-tests--file "say"))
@@ -137,7 +139,9 @@ exit \"$status\"
               :coding 'utf-8-unix :stderr (get-buffer-create " *between's errors*")
               :command (append (agent-workspace-remote--turns-command
                                 "A=1" (agent-workspace-remote-turns-tests--file "remote")
-                                "buildbox" "/w" "/p" '_claude/origin ,quiet '("ONE"))
+                               
+                                "buildbox" "/w" "/p" '_claude/origin ,quiet "\\`sh -c "
+                                (agent-workspace-remote-turns-tests--file "count") '("ONE"))
                                '("the-agent" "--version" "a b"))))
             (agent-workspace-remote-turns-tests--say
              (make-process :name "say" :noquery t :connection-type 'pipe :coding 'utf-8-unix
@@ -160,8 +164,9 @@ All else goes through as it came, whatever it is."
     (agent-workspace-remote-turns-tests--put "hold-bring")
     (agent-workspace-remote-turns-tests--emacs (agent-workspace-remote-turns-tests--prompt 2))
     (agent-workspace-remote-turns-tests--synced "send")
-    (should (equal (cadr (agent-workspace-remote-turns-tests--lines "runs"))
-                   "send --folder /w --project /p --machine buildbox --bring"))
+    (should (equal (cdr (agent-workspace-remote-turns-tests--lines "runs"))
+                   '("background --folder /w --project /p --machine buildbox"
+                     "send --folder /w --project /p --machine buildbox --bring")))
     (should (= (length (agent-workspace-remote-turns-tests--lines "got")) 2))
     (delete-file (agent-workspace-remote-turns-tests--file "hold-send"))
     (agent-workspace-remote-turns-tests--got "{\"id\":1,\"method\":\"initialize\"}" "no JSON λ"
@@ -378,6 +383,111 @@ Not while a tool of it runs."
        (lambda () (not (process-live-p agent-workspace-remote-turns-tests--process))) "its end")
       (agent-workspace-remote-turns-tests--synced "send" "bring")
       (should (= (process-exit-status agent-workspace-remote-turns-tests--process) 255)))))
+
+;; ====== THE COMMANDS IT LEFT RUNNING ======
+
+(defconst agent-workspace-remote-turns-tests--helpers
+  "agent 1\nprocess 2 1 node server.js\nprocess 3 2 sh -c helper\n"
+  "What runs under the agent from its start.")
+
+(defun agent-workspace-remote-turns-tests--count (expected)
+  "Wait until the file for Emacs says EXPECTED."
+  (agent-workspace-remote-turns-tests--until
+   (lambda () (car (agent-workspace-remote-turns-tests--lines "count"))) expected))
+
+(defun agent-workspace-remote-turns-tests--left (id &rest processes)
+  "The turn ID, that leaves PROCESSES running, is over."
+  (agent-workspace-remote-turns-tests--put "listed" agent-workspace-remote-turns-tests--helpers)
+  (agent-workspace-remote-turns-tests--turn id)
+  (agent-workspace-remote-turns-tests--put
+   "listed" (concat agent-workspace-remote-turns-tests--helpers (string-join processes "\n") "\n"))
+  (agent-workspace-remote-turns-tests--agent (agent-workspace-remote-turns-tests--answer id)))
+
+(ert-deftest agent-workspace-remote-turns/commands-left ()
+  "The commands left are counted as a turn ends, and hold the files there.
+Not the agent's helpers, nor what a command started.  A prompt goes without
+a send.  Once they're over their work comes back, and then it's said."
+  (agent-workspace-remote-turns-tests--with 60
+    (agent-workspace-remote-turns-tests--count "0")
+    (agent-workspace-remote-turns-tests--left
+     1 "process 9 8 sh -c inner" "process 8 1 sh -c make" "process 7 2 sh -c watch" "process 6 1 make sh -c"
+     ;; A helper's number, another process now; and one that isn't the agent's.
+     "process 3 1 sh -c other" "process 5 4 sh -c not its own")
+    (agent-workspace-remote-turns-tests--shown (agent-workspace-remote-turns-tests--answer 1))
+    ;; Said before the turn is.
+    (should (equal (agent-workspace-remote-turns-tests--lines "count") '("3")))
+    (agent-workspace-remote-turns-tests--synced "send" "bring")
+    (agent-workspace-remote-turns-tests--turn 2)
+    (agent-workspace-remote-turns-tests--synced "send" "bring")
+    (agent-workspace-remote-turns-tests--agent (agent-workspace-remote-turns-tests--answer 2))
+    (agent-workspace-remote-turns-tests--synced "send" "bring" "bring")
+    (agent-workspace-remote-turns-tests--put "hold-bring")
+    (agent-workspace-remote-turns-tests--put "listed" agent-workspace-remote-turns-tests--helpers)
+    (agent-workspace-remote-turns-tests--synced "send" "bring" "bring" "bring")
+    (should (equal (agent-workspace-remote-turns-tests--lines "count") '("3")))
+    (delete-file (agent-workspace-remote-turns-tests--file "hold-bring"))
+    (agent-workspace-remote-turns-tests--count "0")
+    ;; A turn as any again.
+    (agent-workspace-remote-turns-tests--turn 3)
+    (agent-workspace-remote-turns-tests--synced "send" "bring" "bring" "bring" "send")))
+
+(ert-deftest agent-workspace-remote-turns/commands-not-counted ()
+  "The machine doesn't answer: the last count stays, and a prompt still goes.
+As a turn ends, it's not known, and the next prompt asks first."
+  (agent-workspace-remote-turns-tests--with 60
+    (agent-workspace-remote-turns-tests--left 1 "process 8 1 sh -c make")
+    (agent-workspace-remote-turns-tests--shown (agent-workspace-remote-turns-tests--answer 1))
+    (agent-workspace-remote-turns-tests--put "listed" agent-workspace-remote-turns-tests--helpers)
+    (agent-workspace-remote-turns-tests--put "fail-background" "125\n")
+    (agent-workspace-remote-test-wait
+     (lambda () (agent-workspace-remote-turns-tests--lines "failed-background")) "a count that failed")
+    (sleep-for 0.3)
+    (should (equal (agent-workspace-remote-turns-tests--lines "count") '("1")))
+    (agent-workspace-remote-turns-tests--turn 2)
+    (agent-workspace-remote-turns-tests--agent (agent-workspace-remote-turns-tests--answer 2))
+    (agent-workspace-remote-turns-tests--shown (agent-workspace-remote-turns-tests--answer 1)
+                                               (agent-workspace-remote-turns-tests--answer 2))
+    (should (equal (agent-workspace-remote-turns-tests--lines "count") '("unknown")))
+    (agent-workspace-remote-turns-tests--emacs (agent-workspace-remote-turns-tests--prompt 3))
+    (should (string-prefix-p "What runs on buildbox couldn't be listed, so the agent didn't get this prompt:\n"
+                             (agent-workspace-remote-turns-tests--error 3)))
+    (agent-workspace-remote-turns-tests--synced "send" "bring" "bring")
+    (delete-file (agent-workspace-remote-turns-tests--file "fail-background"))
+    (agent-workspace-remote-turns-tests--count "0")
+    (agent-workspace-remote-turns-tests--synced "send" "bring" "bring" "bring")))
+
+(ert-deftest agent-workspace-remote-turns/commands-left-not-back ()
+  "The work not back while commands run is no failed turn: it's tried again.
+Refused once they're over, it's a notice, and the agent is free."
+  (agent-workspace-remote-turns-tests--with 60
+    (agent-workspace-remote-turns-tests--put "fail-bring" "125\n")
+    (agent-workspace-remote-turns-tests--left 1 "process 8 1 sh -c make")
+    (agent-workspace-remote-turns-tests--shown (agent-workspace-remote-turns-tests--answer 1))
+    (agent-workspace-remote-turns-tests--synced "send" "bring")
+    (delete-file (agent-workspace-remote-turns-tests--file "fail-bring"))
+    ;; The command still runs.
+    (agent-workspace-remote-turns-tests--synced "send" "bring" "bring")
+    (agent-workspace-remote-turns-tests--put "fail-bring" "1\n")
+    (agent-workspace-remote-turns-tests--put "listed" agent-workspace-remote-turns-tests--helpers)
+    (agent-workspace-remote-turns-tests--count "0")
+    (agent-workspace-remote-turns-tests--synced "send" "bring" "bring" "bring")
+    (agent-workspace-remote-turns-tests--shown (agent-workspace-remote-turns-tests--answer 1))
+    (with-current-buffer " *between's errors*"
+      (agent-workspace-remote-test-wait
+       (lambda ()
+         (string-search "are over, but their work couldn't be brought back from buildbox:\nthe bring failed λ"
+                        (buffer-string)))
+       "the notice"))))
+
+(ert-deftest agent-workspace-remote-turns/commands-left-as-the-agent-ends ()
+  "The agent gone while a command of it ran: what that changed is brought back."
+  (agent-workspace-remote-turns-tests--with 60
+    (agent-workspace-remote-turns-tests--left 1 "process 8 1 sh -c make")
+    (agent-workspace-remote-turns-tests--shown (agent-workspace-remote-turns-tests--answer 1))
+    (process-send-eof agent-workspace-remote-turns-tests--say)
+    (agent-workspace-remote-test-wait (lambda () (not (process-live-p agent-workspace-remote-turns-tests--process))) "its end")
+    (agent-workspace-remote-turns-tests--synced "send" "bring" "bring")
+    (should-not (file-exists-p (agent-workspace-remote-turns-tests--file "count")))))
 
 (provide 'agent-workspace-remote-turns-tests)
 

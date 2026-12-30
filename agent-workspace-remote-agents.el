@@ -52,6 +52,10 @@
 (declare-function agent-workspace-agent-project "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-agent-worktree "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-kind-claude-code-p "agent-workspace-core")
+(declare-function agent-workspace-agent-buffer "agent-workspace-core" (agent) t)
+(declare-function agent-workspace-agent-state "agent-workspace-core" (agent) t)
+(declare-function agent-workspace-agents "agent-workspace-core")
+(declare-function agent-workspace-kind-command-regexp "agent-workspace-background")
 (declare-function agent-workspace-role-kind "agent-workspace-core")
 (declare-function agent-workspace-roles "agent-workspace-roles")
 (declare-function agent-workspace-session-deny "agent-workspace-session")
@@ -107,22 +111,67 @@ worktree's first.  A string, why not, if it isn't that."
                           when (and (equal what "folder") there) collect (cons here there))))
     (if (not (and machine folders))
         (format "what its files' sending said can't be read: %s" (string-trim out))
-      (list :command (agent-workspace-remote--turns-command
-                      server agent-workspace-remote--program machine worktree (agent-workspace-agent-project agent)
-                      (agent-workspace-remote--turn-end-key (agent-workspace-agent-kind agent))
-                      ;; Back before Agent workspace says that the turn is over.
-                      (/ agent-workspace-quiet-turn 2.0)
-                      (agent-workspace-remote--agent-variables agent))
-            ;; As this Emacs writes it, not as the command does.
-            :folders (cons (cons (directory-file-name worktree) (cdar folders)) (cdr folders))
-            ;; Counting this computer's would be wrong; the machine's aren't yet.
-            :background-commands (lambda (count) (funcall count 0))))))
+      (let ((left (agent-workspace-remote--commands-file)))
+        (list :command (agent-workspace-remote--turns-command
+                        server agent-workspace-remote--program machine worktree (agent-workspace-agent-project agent)
+                        (agent-workspace-remote--turn-end-key (agent-workspace-agent-kind agent))
+                        ;; Back before Agent workspace says that the turn is over.
+                        (/ agent-workspace-quiet-turn 2.0)
+                        (agent-workspace-kind-command-regexp (agent-workspace-agent-kind agent))
+                        left
+                        (agent-workspace-remote--agent-variables agent))
+              ;; As this Emacs writes it, not as the command does.
+              :folders (cons (cons (directory-file-name worktree) (cdar folders)) (cdr folders))
+              :background-commands (lambda (count)
+                                     (funcall count (agent-workspace-remote--commands-left agent left))))))))
 
-(defun agent-workspace-remote--turns-command (server program machine worktree project end-key quiet variables)
+;; How many commands an agent left running there is counted by the Emacs that
+;; carries it (agent-workspace-remote-turns.el), which writes it to a file.
+;; This one only reads that: it never waits for a machine.
+
+(defvar agent-workspace-remote--commands-dir nil "The folder of those files, or nil: none yet.")
+(defvar agent-workspace-remote--commands-files 0 "How many of those files were named.")
+
+(defvar agent-workspace-remote--commands (make-hash-table :test #'eq :weakness 'key)
+  "How many commands each agent left on its machine, as last said.
+An agent to (SESSION-BUFFER . COUNT): its next session may run here.")
+
+(defun agent-workspace-remote--commands-file ()
+  "The name of a new file for how many commands an agent left running."
+  (unless agent-workspace-remote--commands-dir
+    (setq agent-workspace-remote--commands-dir (make-temp-file "agent-workspace-remote-commands-" t))
+    (add-hook 'kill-emacs-hook #'agent-workspace-remote--commands-clear-h))
+  (expand-file-name (number-to-string (cl-incf agent-workspace-remote--commands-files))
+                    agent-workspace-remote--commands-dir))
+
+(defun agent-workspace-remote--commands-clear-h ()
+  "Delete those files, as Emacs exits."
+  (ignore-errors (delete-directory agent-workspace-remote--commands-dir t)))
+
+(defun agent-workspace-remote--commands-left (agent file)
+  "How many commands AGENT left running on its machine, as FILE says.
+nil while that isn't known."
+  (when-let* ((said (ignore-errors
+                      (with-temp-buffer (insert-file-contents file) (buffer-string))))
+              ((string-match-p "\\`[0-9]+\n\\'" said))
+              (count (string-to-number said)))
+    (puthash agent (cons (agent-workspace-agent-buffer agent) count) agent-workspace-remote--commands)
+    count))
+
+(defun agent-workspace-remote--commands-elsewhere (project)
+  "How many of PROJECT's `agent-workspace-background-commands' run on machines."
+  (cl-loop for agent in (agent-workspace-agents project)
+           for (buffer . count) = (gethash agent agent-workspace-remote--commands)
+           when (and buffer (eq buffer (agent-workspace-agent-buffer agent))
+                     (eq (agent-workspace-agent-state agent) 'waiting))
+           sum count))
+
+(defun agent-workspace-remote--turns-command (server program machine worktree project end-key quiet regexp left variables)
   "The command that carries an agent, its files synced around its turns.
 A list, the agent's own command to be added at its end.  PROGRAM runs it
 on MACHINE in WORKTREE, of PROJECT, asking the Emacs of SERVER
-\(\"EMACS_SOCKET_NAME=FILE\").  END-KEY, QUIET and VARIABLES: see
+\(\"EMACS_SOCKET_NAME=FILE\").  END-KEY, QUIET, REGEXP, LEFT, the file with
+how many commands it left running, and VARIABLES: see
 agent-workspace-remote-turns.el."
   ;; Without the trap, an agent that ends as it's written to would end this
   ;; Emacs too, its work not brought back.
@@ -132,7 +181,8 @@ agent-workspace-remote-turns.el."
                 "-l" (locate-library "agent-workspace-remote-turns")
                 "-f" "agent-workspace-remote-turns" "--"
                 program machine (directory-file-name worktree) (directory-file-name project)
-                (if end-key (symbol-name end-key) "") (number-to-string quiet))
+                (if end-key (symbol-name end-key) "") (number-to-string quiet)
+                regexp left)
           variables (list "--")))
 
 (defun agent-workspace-remote--turn-end-key (kind)

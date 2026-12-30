@@ -38,7 +38,8 @@ A crew's flow runs a merge's suite, or a step's command, on a machine with `runs
 ([A crew's flows on another machine](docs/flows.md)).
 
 An agent whose role has `runs-on: heavy` works on a machine. Its worktree goes there before each of its turns, and its
-work is back here once the turn is over ([A crew's agents on another machine](docs/crew-agents.md)).
+work is back here once the turn is over. A command that it leaves running there keeps it waiting, as here, and its work
+comes back once it's over ([A crew's agents on another machine](docs/crew-agents.md)).
 
 A program that's talked to, as a coding agent is, runs on a machine with its input and output here, through a dropped
 connection ([Running an agent on another machine](docs/agent.md)). There, `agent-workspace`, `bd` and `agent-ui` run on
@@ -47,7 +48,7 @@ your computer, if they're what an agent may ask for ([The crew's commands on ano
 A worktree goes to a machine with its branch, its commits and its uncommitted changes, in a clone there where git works,
 and what changed there comes back the same way ([An agent's worktree on another machine](docs/worktree.md)).
 
-**Planned:** an agent's background commands on a machine, and its role's other repositories.
+**Planned:** the other repositories of an agent's role.
 
 ## Requirements
 

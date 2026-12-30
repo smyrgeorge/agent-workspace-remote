@@ -52,6 +52,7 @@
 (require 'ansi-color)
 (require 'agent-ui-core)
 (require 'agent-workspace-remote)
+(require 'agent-workspace-remote-agents)
 (require 'agent-workspace-remote-machines)
 (require 'agent-workspace-remote-readings)
 (require 'agent-workspace-remote-trust)
@@ -228,7 +229,7 @@ Folded, nothing is read: how many machines there are."
         (cons (string-join
                (delq nil (list (format "%d up" (seq-count #'agent-workspace-remote--up-p rows))
                                (agent-workspace-remote--jobs-count
-                                (+ run (agent-workspace-background-commands project)) wait)
+                                (+ run (agent-workspace-remote--commands-here project)) wait)
                                (unless (zerop agents) (format "%d agent%s" agents (if (= agents 1) "" "s")))
                                (unless (zerop lost) (format "%d unreachable" lost))))
                " · ")
@@ -324,6 +325,11 @@ GAP: the blanks after it, 2 if it isn't said."
     (cond ((>= bars 8) (append (list :bars (min 40 bars)) fixed))
           ((>= width 64) (append (list :bars 0) fixed)))))
 
+(defun agent-workspace-remote--commands-here (project)
+  "How many commands PROJECT's agents left running on this computer.
+Agent workspace's count has those on machines too."
+  (max 0 (- (agent-workspace-background-commands project) (agent-workspace-remote--commands-elsewhere project))))
+
 (defun agent-workspace-remote--own-jobs (project row)
   "ROW's jobs, of PROJECT's crew, in two texts: (\"3 of 3\" . \"2 waiting\").
 This computer's: the commands its agents left running, and the jobs that
@@ -332,7 +338,7 @@ other computers have on it."
               (machine (plist-get row :machine)))
     (cons (if machine
               (format "%d of %d" run (agent-workspace-remote--max-jobs machine))
-            (let ((run (+ run (agent-workspace-background-commands project))))
+            (let ((run (+ run (agent-workspace-remote--commands-here project))))
               (propertize (number-to-string run)
                           'help-echo "What the crew's agents left running here, and wait on")))
           (if (zerop wait) "" (propertize (format "%d waiting" wait) 'face 'agent-ui-warning)))))
