@@ -457,8 +457,8 @@ Each is a path from DIR, or an object with a `path'."
 
 (defun agent-workspace-remote--crew-check-object (object folder)
   "A user error if OBJECT, of Agent UI's JSON, may do more than show something.
-Every one of its keys is looked at, one given twice too: which of the two
-counts isn't ours to say."
+Its paths have to be in FOLDER.  Every one of its keys is looked at, one given
+twice too: which of the two counts isn't ours to say."
   (let ((dir folder))
     (cl-loop for (key value) on object by #'cddr
              when (and (eq key :dir) (stringp value))
