@@ -66,11 +66,12 @@
 
 (defun agent-workspace-remote--noted (notes name)
   "The first line of the file NAME in the folder NOTES, or nil if it isn't there."
-  (let ((file (expand-file-name name notes)))
-    (when (file-exists-p file)
+  (condition-case nil
       (with-temp-buffer
-        (insert-file-contents file)
-        (buffer-substring (point-min) (line-end-position))))))
+        (insert-file-contents (expand-file-name name notes))
+        (buffer-substring (point-min) (line-end-position)))
+    ;; Not looked for first: a sync that runs may remove it in between.
+    (file-missing nil)))
 
 (defun agent-workspace-remote--others (agent)
   "The folder of AGENT's worktrees of other repositories, there or not.
@@ -97,11 +98,31 @@ Read from what's noted here; no machine is asked."
 
 (defun agent-workspace-remote--work-left-noted (notes)
   "The machine that has the files, by the last sync that ended, or nil: none.
-NOTES: the folder with what's noted of their worktree."
-  (when-let* (;; `next' is `now' for a sync that was cut off between the two.
-              (last (seq-find (lambda (name) (file-exists-p (expand-file-name (concat name "whole") notes)))
-                              '("now/" "next/")))
-              (machine (agent-workspace-remote--noted notes (concat last "machine"))))
+NOTES: the folder with what's noted of their worktree.  A sync that ends
+meanwhile replaces it: it's read again then, for one sync's notes, whole."
+  (let ((again t) machine)
+    (while again
+      (let* ((last (agent-workspace-remote--last-noted notes))
+             (folder (and last (agent-workspace-remote--folder-number notes last))))
+        (setq machine (and last (agent-workspace-remote--work-left-by notes last))
+              again (and last (not (and folder (equal folder (agent-workspace-remote--folder-number notes last))))))))
+    machine))
+
+(defun agent-workspace-remote--last-noted (notes)
+  "The folder in NOTES of the last sync that ended, \"now/\", or nil: none did.
+\"next/\" for a sync that is, or was cut off, between note_sync's last steps."
+  (seq-find (lambda (name) (file-exists-p (expand-file-name (concat name "whole") notes)))
+            ;; `now' again: `next' became it since the first look.
+            '("now/" "next/" "now/")))
+
+(defun agent-workspace-remote--folder-number (notes name)
+  "What tells the folder NAME in NOTES from another put in its place, or nil."
+  (when-let* ((attributes (file-attributes (directory-file-name (expand-file-name name notes)))))
+    (file-attribute-file-identifier attributes)))
+
+(defun agent-workspace-remote--work-left-by (notes last)
+  "The machine that has the files by LAST, a folder in NOTES, or nil: none."
+  (when-let* ((machine (agent-workspace-remote--noted notes (concat last "machine"))))
     (when (or
            ;; A bring that was cut off as it put the files here.
            (file-exists-p (expand-file-name "coming" notes))

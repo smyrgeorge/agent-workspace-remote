@@ -2887,6 +2887,7 @@ get_files() {  # --get's, from the copy into $folder. Status 1: they aren't all 
 #   now/machine, now/owner   the last machine, and who has the files: it, or "here"
 #   now/here, now/there      how each side was once the last sync ended
 #   now/left                 what wasn't brought back, a name a line
+#   next/, before/           `now' to be, and the one it replaces, as a sync ends
 #   sending                  a send that hasn't ended: a worktree there may be
 #                            half made. Its machine, and how this side was, in
 #                            the lines of a state; of each since the last that
@@ -3469,12 +3470,14 @@ noted() { cat "$keep/now/$1" 2>/dev/null; }  # noted NAME: what the last sync no
 # note_sync OWNER HERE THERE LEFT: noted, all at once. OWNER, who has the files
 # now: the machine, or `here'. `unused' is there once an agent's first session
 # has them, and gone with its first turn: until then there's no work of its there.
+# Emacs reads `now' meanwhile: it's moved away whole, not removed file by file.
 note_sync() {
-  rm -rf "${keep:?}/next"
+  rm -rf "${keep:?}/next" "${keep:?}/before"
   { mkdir "$keep/next" && echo "$machine" >"$keep/next/machine" && echo "$1" >"$keep/next/owner" &&
     echo "$copy" >"$keep/next/copy" && { [ "$1" = here ] || [ -z "${starts:-}" ] || : >"$keep/next/unused"; } &&
     cp "$2" "$keep/next/here" && cp "$3" "$keep/next/there" && cp "$4" "$keep/next/left" && : >"$keep/next/whole" &&
-    rm -rf "${keep:?}/now" && mv "$keep/next" "$keep/now" && rm -f "$keep/sending" "$keep/half"; } || fail "$keep can't be written"
+    { [ ! -d "$keep/now" ] || mv "$keep/now" "$keep/before"; } && mv "$keep/next" "$keep/now" &&
+    rm -rf "${keep:?}/before" && rm -f "$keep/sending" "$keep/half"; } || fail "$keep can't be written"
 }
 
 refuse() {  # refuse WHY NAMES WHAT-TO-DO: ends with 1, nothing changed on either side

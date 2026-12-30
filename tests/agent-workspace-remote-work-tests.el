@@ -316,6 +316,46 @@ back; the turn goes on, and its work comes."
 
 ;; ====== ON NO MACHINE ======
 
+(ert-deftest agent-workspace-remote-work/noted-as-it-is-read ()
+  "A sync ends as what's noted is read, each of its steps at any moment.
+What's read is what one of the two syncs noted, and never that there's none."
+  (let* ((dir (file-name-as-directory (make-temp-file "work" t)))
+         (notes (expand-file-name "notes/" dir))
+         (looks 0) (first 0) (steps nil))
+    (cl-labels ((note (name owner)
+                  (make-directory (expand-file-name name notes) t)
+                  (pcase-dolist (`(,file . ,text) `(("machine" . "buildbox\n") ("owner" . ,owner) ("whole" . "")))
+                    (write-region text nil (expand-file-name (concat name "/" file) notes) nil 'silent)))
+                (put (from to) (rename-file (expand-file-name from notes) (expand-file-name to notes)))
+                ;; The steps of note_sync, the second as many looks later as the test says.
+                (look (&rest _)
+                  (setq looks (1+ looks))
+                  (while (and steps (>= looks (caar steps)))
+                    (apply #'put (cdr (pop steps)))))
+                (left (owner)
+                  (delete-directory notes t)
+                  (note "now" "buildbox\n")
+                  (note "next" owner)
+                  (setq looks 0)
+                  (dolist (function '(file-exists-p file-attributes insert-file-contents))
+                    (advice-add function :before #'look))
+                  (unwind-protect (agent-workspace-remote--work-left-noted notes)
+                    (dolist (function '(file-exists-p file-attributes insert-file-contents))
+                      (advice-remove function #'look)))))
+      (make-directory notes)
+      (while (progn
+               (setq first (1+ first))
+               (dolist (later '(0 1 2 3 4 5 6 7 8))
+                 (let ((these `((,first "now" "before") (,(+ first later) "next" "now"))))
+                   (setq steps (copy-sequence these))
+                   (should (equal (list these (left "buildbox")) (list these "buildbox")))
+                   ;; Brought back by the sync that ends: either is right, by when it's read.
+                   (setq steps (copy-sequence these))
+                   (should (member (left "here") '(nil "buildbox")))))
+               ;; Until the reading ends before the first step.
+               (< first looks)))
+      (should (> first 5)))))
+
 (ert-deftest agent-workspace-remote-work/what-is-noted ()
   "Whether work may be left there, from what's noted in the worktree's git folder."
   (let* ((dir (file-name-as-directory (make-temp-file "work" t)))
