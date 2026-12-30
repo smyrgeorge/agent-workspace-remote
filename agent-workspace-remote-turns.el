@@ -648,7 +648,7 @@ them."
                        (unless (process-live-p process)
                          (agent-workspace-remote-turns--add-there 'end)))))
     (agent-workspace-remote-turns--counted 0)
-    (add-hook 'kill-emacs-hook (lambda () (ignore-errors (delete-file count))))
+    (add-hook 'kill-emacs-hook (lambda () (ignore-error file-error (delete-file count))))
     (make-process
      :name "emacs" :noquery t :connection-type 'pipe :coding 'no-conversion
      :command '("sh" "-c" "exec cat <&6 6<&-")

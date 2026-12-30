@@ -146,12 +146,12 @@ An agent to (SESSION-BUFFER . COUNT): its next session may run here.")
 
 (defun agent-workspace-remote--commands-clear-h ()
   "Delete those files, as Emacs exits."
-  (ignore-errors (delete-directory agent-workspace-remote--commands-dir t)))
+  (ignore-error file-error (delete-directory agent-workspace-remote--commands-dir t)))
 
 (defun agent-workspace-remote--commands-left (agent file)
   "How many commands AGENT left running on its machine, as FILE says.
 nil while that isn't known."
-  (when-let* ((said (ignore-errors
+  (when-let* ((said (ignore-error file-error
                       (with-temp-buffer (insert-file-contents file) (buffer-string))))
               ((string-match-p "\\`[0-9]+\n\\'" said))
               (count (string-to-number said)))
