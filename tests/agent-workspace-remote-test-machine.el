@@ -58,19 +58,37 @@ Named to Docker, which gives a machine restarted another one otherwise."
     (unwind-protect (number-to-string (process-contact server :service))
       (delete-process server))))
 
+(defconst agent-workspace-remote-test-machine--bases
+  '("alpine:3" "public.ecr.aws/docker/library/alpine:3" "mirror.gcr.io/library/alpine:3")
+  "Where the Linux that the image is built on comes from, each tried in turn.
+Docker Hub refuses a download now and then; the others have the same one.")
+
+(defvar agent-workspace-remote-test-machine--built nil
+  "t once the image is there; the error, once it couldn't be built.")
+
 (defun agent-workspace-remote-test-machine--build ()
-  "Build the machines' image, or find it built.
+  "Build the machines' image, or find it built, once for this Emacs.
+Each of the `agent-workspace-remote-test-machine--bases' is tried twice.
 Built the first time by several test files at once, Docker may refuse its
-name to all but one: it's there then, and found."
-  (let ((tries 0) built)
-    (while (not built)
-      (condition-case err
-          (setq built (agent-workspace-remote-test-machine-docker
-                       "build" "--quiet" "--tag" agent-workspace-remote-test-machine--image
-                       (expand-file-name "machine" agent-workspace-remote-test-dir)))
-        (error (when (or (> (setq tries (1+ tries)) 5)
-                         (not (string-match-p "already exists" (error-message-string err))))
-                 (signal (car err) (cdr err))))))))
+name to all but one: it's there then, and found by the next try."
+  (unless agent-workspace-remote-test-machine--built
+    (let ((bases (append agent-workspace-remote-test-machine--bases agent-workspace-remote-test-machine--bases)))
+      (while (not (eq agent-workspace-remote-test-machine--built t))
+        (condition-case err
+            (progn (agent-workspace-remote-test-machine-docker
+                    "build" "--quiet" "--tag" agent-workspace-remote-test-machine--image
+                    "--build-arg" (concat "BASE=" (car bases))
+                    (expand-file-name "machine" agent-workspace-remote-test-dir))
+                   (setq agent-workspace-remote-test-machine--built t))
+          (error
+           (message "The machine's image wasn't built from %s: %s" (car bases) (error-message-string err))
+           (unless (setq bases (cdr bases))
+             (setq agent-workspace-remote-test-machine--built err)
+             (signal (car err) (cdr err)))
+           (sleep-for 0.5))))))
+  ;; Not tried again by each test.
+  (when (consp agent-workspace-remote-test-machine--built)
+    (signal (car agent-workspace-remote-test-machine--built) (cdr agent-workspace-remote-test-machine--built))))
 
 (defun agent-workspace-remote-test-machine--container (key)
   "A new container that lets KEY, a public one, log in: its id.

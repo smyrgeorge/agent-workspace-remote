@@ -229,6 +229,7 @@ starts its own.
   `tests/agent-workspace-remote-test-worktree.el`.
 - The container, the key and the configuration go as the tests end, passed or failed. The image
   (`agent-workspace-remote-tests`) stays, for the next run: `docker rmi agent-workspace-remote-tests` removes it.
+- Its base, `alpine:3`, comes from Docker Hub, or from another registry when that one refuses it.
 - Without Docker, those tests are skipped, and the summary says why. `DOCKER` names another program, such as `podman`.
 
 ### The tests' Emacs
