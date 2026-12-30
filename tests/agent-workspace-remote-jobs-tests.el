@@ -56,7 +56,8 @@ its first half second."
   (let ((process (make-process
                   :name "hush" :buffer nil :noquery t :connection-type 'pipe
                   :command (list "bash" "-c"
-                                 "eval \"$(sed -n -e '/^say_alive() {/,/^}/p' -e '/^hush() {/,/^}/p' \"$1\")\"
+                                 "eval \"$(sed -n -e '/^say_alive() {/,/^}/p' -e '/^beat() {/,/^}/p' \\
+ -e '/^hush() {/,/^}/p' -e '/^ended() {/,/^}/p' \"$1\")\"
 alive_script() { :; }
 on_host() { :; }
 trap() { builtin trap '' TERM; sleep 0.5; builtin trap \"$@\"; }
