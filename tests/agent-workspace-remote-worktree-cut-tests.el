@@ -154,9 +154,11 @@ that cuts a send of it off at a call, and one that runs a script in it there."
              (lambda (what)
                (agent-workspace-remote-worktree-cut-tests--cut programs dir what 1 nil "send" "--other" "--machine" "buildbox"))
              (lambda (script)
+               ;; Other tests' worktrees are there too, of the same name.
                (agent-workspace-remote-test-run--on-machine
-                machine (format "cd .cache/agent-workspace-remote/clones/*/worktrees/%s-*/files && %s"
-                                (file-name-nondirectory (directory-file-name dir)) script)))
+                machine (concat "at=$(grep -lxF -e \"$1\" .cache/agent-workspace-remote/clones/*/worktrees/*/folder) &&"
+                                " cd \"${at%/folder}/files\" && " script)
+                (directory-file-name (file-truename dir))))
              (lambda ()
                (let ((run (funcall call "send" "--machine" "buildbox" "--bring")))
                  ;; Whatever it says: that's for the caller.
