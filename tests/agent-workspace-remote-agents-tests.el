@@ -8,6 +8,8 @@
 
 ;;; Code:
 
+(defvar agent-shell-openai-codex-acp-command)
+
 (require 'agent-workspace-remote-test-crew)
 (require 'agent-workspace-remote-test-jobs)
 
@@ -248,6 +250,18 @@ whose program isn't there gets a session."
         ;; Without rules it's your own settings, which may have a key.
         (setq denied nil)
         (should (equal (variables 'opencode) '("AGENT_WORKSPACE_AGENT" "BEADS_ACTOR")))))))
+
+(ert-deftest agent-workspace-remote-agents/a-kinds-program ()
+  "A kind's program is its command's; one not there, or that fails, has none."
+  (let ((agent-workspace-kinds `((codex :config ,(lambda () '((:identifier . codex))))
+                                 (absent :config agent-workspace-remote-agents-tests--no-such-function)
+                                 (failing :config ,(lambda () (error "No key")))))
+        (agent-shell-openai-codex-acp-command '("codex-acp" "--quiet"))
+        (inhibit-message t))
+    (should (equal (mapcar #'agent-workspace-remote--kind-program '(codex absent failing)) '("codex-acp" nil nil)))
+    (with-current-buffer (messages-buffer)
+      (should (string-match-p "The configuration of failing can.t be read: No key" (buffer-string)))
+      (should-not (string-search "The configuration of absent" (buffer-string))))))
 
 (ert-deftest agent-workspace-remote-agents/an-answer-that-cant-be-read ()
   "What the sending says isn't a place: said, no error."

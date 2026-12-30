@@ -46,9 +46,9 @@
 (require 'agent-workspace-remote-readings)
 
 ;; Agent workspace's, loaded with its parts.
-(declare-function agent-workspace-agent-kind "agent-workspace-core")
-(declare-function agent-workspace-agent-project "agent-workspace-core")
-(declare-function agent-workspace-agent-worktree "agent-workspace-core")
+(declare-function agent-workspace-agent-kind "agent-workspace-core" (agent) t)
+(declare-function agent-workspace-agent-project "agent-workspace-core" (agent) t)
+(declare-function agent-workspace-agent-worktree "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-kind-claude-code-p "agent-workspace-core")
 (declare-function agent-workspace-role-kind "agent-workspace-core")
 (declare-function agent-workspace-roles "agent-workspace-roles")
@@ -175,7 +175,12 @@ Those of the roles that run on one with a label it has."
   (when-let* ((config (plist-get (alist-get kind agent-workspace-kinds) :config))
               ;; Its functions that make one aren't autoloaded.
               ((require 'agent-shell nil t))
-              (made (ignore-errors (funcall config)))
+              ;; An older agent-shell may lack that agent.
+              ((functionp config))
+              (made (condition-case why
+                        (funcall config)
+                      (error (message "The configuration of %s can't be read: %s" kind (error-message-string why))
+                             nil)))
               (variable (alist-get (alist-get :identifier made) agent-workspace-remote--agent-commands))
               ((boundp variable))
               (program (car-safe (symbol-value variable)))
