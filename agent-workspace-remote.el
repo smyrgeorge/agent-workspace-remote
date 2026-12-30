@@ -45,6 +45,7 @@
 ;;   agent-workspace-remote-machines.el  the machines a project lists
 ;;   agent-workspace-remote-trust.el     those you trust, and asking you
 ;;   agent-workspace-remote-request.el   the shell command's questions
+;;   agent-workspace-remote-crew.el      what an agent there may ask for
 ;;   agent-workspace-remote-readings.el  what each machine is doing
 ;;   agent-workspace-remote-pane.el      the machines' pane, and its jobs
 ;;   agent-workspace-remote-flows.el     a flow's commands on a machine

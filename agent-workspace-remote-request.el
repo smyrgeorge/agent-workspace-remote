@@ -50,6 +50,13 @@
 ;;   copies PROJECT-DIR LABEL
 ;;        The machines with LABEL, all if it's empty, a line each as `check'
 ;;        has them.  It asks you nothing.
+;;   crew PROJECT-DIR PID FOLDER INPUT COMMAND [ARG...]
+;;        What to run for an agent on a machine that asks for COMMAND, if it
+;;        may (agent-workspace-remote-crew.el): the program, the folder to
+;;        run it in, and "bring", or an empty line.
+;;   packages PROJECT-DIR
+;;        Whose files such an agent reads there too, a line each: a name and
+;;        its folder here.
 ;;
 ;; `reply' has "ok" on its first line, then that; or "failed", then why.
 ;; `said' has what to tell whoever runs the command meanwhile.  Not JSON but
@@ -61,6 +68,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'agent-workspace-remote)
+(require 'agent-workspace-remote-crew)
 (require 'agent-workspace-remote-machines)
 (require 'agent-workspace-remote-trust)
 
@@ -258,6 +266,14 @@ you've answered a question."
          ("others" (agent-workspace-remote--request-others dir project label tried))
          ("check" (agent-workspace-remote--request-check dir project label))
          ("copies" (agent-workspace-remote--request-copies dir project label))
+         ("crew"
+          (pcase-let ((`(,folder ,input ,command . ,texts) tried))
+            (apply #'agent-workspace-remote--write dir "reply" "ok"
+                   (agent-workspace-remote--crew-request label folder input command texts)))
+          t)
+         ("packages"
+          (apply #'agent-workspace-remote--write dir "reply" "ok" (agent-workspace-remote--crew-packages))
+          t)
          (_ (agent-workspace-remote--request-fail
              "unknown request %s: Emacs has another version of agent-workspace-remote loaded" op)))))))
 
