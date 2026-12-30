@@ -39,13 +39,18 @@ It sets it if nil."
         (load (expand-file-name "agent-workspace-remote.el" agent-workspace-remote-test-root) nil t t)
         (should (equal (list agent-workspace-runs-on-function agent-workspace-agent-runs-on-function) (cdr case)))))))
 
+;; Agent workspace's, not loaded here.
+(defvar agent-workspace-work-elsewhere-functions)
+
 (ert-deftest agent-workspace-remote/unloaded ()
   "Unloaded, no flow's command nor agent is run by it; by another package still."
   (cl-letf (((symbol-function 'agent-workspace-pane-remove) #'ignore))
     (dolist (case '((agent-workspace-remote--flow-command agent-workspace-remote--agent-place nil) (ignore ignore ignore)))
       (let ((agent-workspace-runs-on-function (car case))
-            (agent-workspace-agent-runs-on-function (cadr case)))
+            (agent-workspace-agent-runs-on-function (cadr case))
+            (agent-workspace-work-elsewhere-functions '(agent-workspace-remote--work-elsewhere ignore)))
         (should-not (agent-workspace-remote-unload-function))
+        (should (equal agent-workspace-work-elsewhere-functions '(ignore)))
         (should (equal (list agent-workspace-runs-on-function agent-workspace-agent-runs-on-function)
                        (make-list 2 (nth 2 case))))))))
 

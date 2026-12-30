@@ -41,6 +41,9 @@ An agent whose role has `runs-on: heavy` works on a machine. Its worktree goes t
 work is back here once the turn is over. A command that it leaves running there keeps it waiting, as here, and its work
 comes back once it's over ([A crew's agents on another machine](docs/crew-agents.md)).
 
+Work that a lost connection left on the machine comes back before the agent starts again, or you bring it back or give it
+up yourself ([If the connection is lost](docs/crew-agents.md#if-the-connection-is-lost)).
+
 A program that's talked to, as a coding agent is, runs on a machine with its input and output here, through a dropped
 connection ([Running an agent on another machine](docs/agent.md)). There, `agent-workspace`, `bd` and `agent-ui` run on
 your computer, if they're what an agent may ask for ([The crew's commands on another machine](docs/crew-commands.md)).

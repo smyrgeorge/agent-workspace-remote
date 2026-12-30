@@ -45,6 +45,7 @@
 (require 'agent-workspace-remote)
 (require 'agent-workspace-remote-flows)
 (require 'agent-workspace-remote-readings)
+(require 'agent-workspace-remote-work)
 
 ;; Agent workspace's, loaded with its parts.
 (declare-function agent-workspace-agent-kind "agent-workspace-core" (agent) t)
@@ -90,7 +91,7 @@ back first.  Return a function that stops this."
                            (condition-case why
                                (agent-workspace-remote--agent-carried agent worktree server out)
                              (error (error-message-string why)))
-                         (agent-workspace-remote--all-said err)))))))
+                         (agent-workspace-remote--not-started agent (agent-workspace-remote--all-said err))))))))
       (lambda ()
         (when (process-live-p process)
           ;; With all it started: it leads a group of its own.
@@ -122,6 +123,7 @@ worktree's first.  A string, why not, if it isn't that."
                         (agent-workspace-remote--agent-variables agent))
               ;; As this Emacs writes it, not as the command does.
               :folders (cons (cons (directory-file-name worktree) (cdar folders)) (cdr folders))
+              :ended (lambda () (agent-workspace-remote--ended agent))
               :background-commands (lambda (count)
                                      (funcall count (agent-workspace-remote--commands-left agent left))))))))
 

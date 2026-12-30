@@ -72,6 +72,11 @@
 ;; nothing sent before it.  They're counted again every few seconds, and once
 ;; they're over, their work is brought back, and only then does COUNT say so.
 ;;
+;; Who has the files is noted by each sync, in the worktree's git folder, for
+;; whoever starts the agent after this one is gone, its connection lost say.
+;; What the agent does with no sync before it is noted here: the machine has
+;; the files then too (WHO HAS THE FILES).
+;;
 ;; It needs nothing but Emacs: neither agent-workspace nor the rest of this
 ;; package is loaded in it.
 
@@ -86,6 +91,9 @@
 
 (defvar agent-workspace-remote-turns--machine nil
   "The name of the machine the agent is on.")
+
+(defvar agent-workspace-remote-turns--folder nil
+  "The agent's worktree here.")
 
 (defvar agent-workspace-remote-turns--end-key nil
   "What a usage update's _meta has at a turn's end, a symbol, or nil: nothing.
@@ -303,6 +311,33 @@ The agent hasn't got that one, so it's cancelled here: the sync is stopped."
                                          (or (plist-get error :message) "Authentication required")
                                          agent-workspace-remote-turns--machine))))))
 
+;; ====== WHO HAS THE FILES ======
+
+(defun agent-workspace-remote-turns--notes (folder)
+  "The folder where the syncs of FOLDER, a worktree's top, note who has its files.
+In its git folder, ending in a slash; nil if FOLDER is no worktree's top."
+  (let ((git (expand-file-name ".git" folder)))
+    (cond ((file-directory-p git) (expand-file-name "agent-workspace-remote/" git))
+          ((file-regular-p git)
+           (with-temp-buffer
+             (insert-file-contents git)
+             (when (looking-at "gitdir: \\(.+\\)$")
+               (expand-file-name "agent-workspace-remote/" (expand-file-name (match-string 1) folder))))))))
+
+(defun agent-workspace-remote-turns--there-now ()
+  "The machine has the files from now on, newer ones: noted, as a sync does.
+See note_sync in bin/agent-workspace-remote."
+  (condition-case why
+      (when-let* ((notes (agent-workspace-remote-turns--notes agent-workspace-remote-turns--folder))
+                  (owner (expand-file-name "now/owner" notes))
+                  ((file-exists-p owner)))
+        (let ((part (concat owner ".part")))
+          (write-region (concat agent-workspace-remote-turns--machine "\n") nil part nil 'silent)
+          (rename-file part owner t)
+          (delete-file (expand-file-name "now/unused" notes))))
+    ;; The work is brought back as any: only one that's cut off isn't known of.
+    (file-error (message "Who has the agent's files couldn't be noted: %s" (error-message-string why)))))
+
 ;; ====== A TURN ======
 
 (defun agent-workspace-remote-turns--before (line id)
@@ -331,6 +366,7 @@ newer ones: LINE alone."
 
 (defun agent-workspace-remote-turns--begin (line id)
   "The agent gets LINE, the prompt ID: its turn begins."
+  (agent-workspace-remote-turns--there-now)
   (push id agent-workspace-remote-turns--prompts)
   (agent-workspace-remote-turns--to-agent line))
 
@@ -387,7 +423,9 @@ TRIES: how often it was tried."
                agent-workspace-remote-turns--told (float-time)
                ;; What still runs there may have changed a file meanwhile.
                agent-workspace-remote-turns--owed (and left may-pass 0))
-         (when left (agent-workspace-remote-turns--look-soon))
+         (when left
+           (agent-workspace-remote-turns--there-now)
+           (agent-workspace-remote-turns--look-soon))
          (funcall then
                   (unless (or (eql status 0) agent-workspace-remote-turns--owed)
                     (agent-workspace-remote-turns--not-back "The turn is over, but its work" said))))))))
@@ -523,7 +561,8 @@ notice in the session."
           agent-workspace-remote-turns--owed (unless (memql status '(0 1)) (if (> commands 0) 0 tries)))
     (if (or (> commands 0)
             (and agent-workspace-remote-turns--owed (< tries agent-workspace-remote-turns--tries)))
-        (agent-workspace-remote-turns--look-soon)
+        (progn (when (> commands 0) (agent-workspace-remote-turns--there-now))
+               (agent-workspace-remote-turns--look-soon))
       (setq agent-workspace-remote-turns--owed nil)
       (unless (eql status 0)
         (message "%s" (agent-workspace-remote-turns--not-back
@@ -570,6 +609,8 @@ notice in the session."
           (if (member status '("pending" "in_progress"))
               (cl-adjoin id agent-workspace-remote-turns--tools :test #'equal)
             (remove id agent-workspace-remote-turns--tools))))
+  (unless agent-workspace-remote-turns--own
+    (agent-workspace-remote-turns--there-now))
   (setq agent-workspace-remote-turns--own t)
   (when agent-workspace-remote-turns--timer
     (cancel-timer agent-workspace-remote-turns--timer))
@@ -626,6 +667,7 @@ them."
                (where (list "--folder" folder "--project" project)))
     (setq command-line-args-left nil
           agent-workspace-remote-turns--machine machine
+          agent-workspace-remote-turns--folder folder
           agent-workspace-remote-turns--end-key (unless (string-empty-p end-key) (intern (concat ":" end-key)))
           agent-workspace-remote-turns--quiet (string-to-number quiet)
           agent-workspace-remote-turns--regexp regexp

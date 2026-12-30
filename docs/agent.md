@@ -45,6 +45,8 @@ side, then goes on from where it stopped, with nothing lost or repeated.
 - **After 5 minutes** the command ends with 125, and says so.
 - **The machine stops the program,** with everything it started, once it hasn't heard from your computer for 7 minutes.
   A computer that wakes up after that is told so, and the command ends with 125.
+- **What it changed in a worktree** (`--folder`) stays there: `agent-workspace-remote bring` gets it. For a crew's agent
+  that's done [before it starts again](crew-agents.md#if-the-connection-is-lost).
 
 ## Stopping it
 

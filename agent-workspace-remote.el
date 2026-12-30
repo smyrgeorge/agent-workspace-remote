@@ -52,6 +52,7 @@
 ;;   agent-workspace-remote-pane.el      the machines' pane, and its jobs
 ;;   agent-workspace-remote-flows.el     a flow's commands on a machine
 ;;   agent-workspace-remote-agents.el    an agent's place on a machine
+;;   agent-workspace-remote-work.el      its work that's still on a machine
 ;;   agent-workspace-remote-turns.el     its files synced around its turns, in
 ;;                                       an Emacs of its own
 ;;
@@ -70,6 +71,9 @@
 (autoload 'agent-workspace-remote-trust "agent-workspace-remote-trust" nil t)
 (autoload 'agent-workspace-remote--flow-command "agent-workspace-remote-flows")
 (autoload 'agent-workspace-remote--agent-place "agent-workspace-remote-agents")
+(autoload 'agent-workspace-remote--work-elsewhere "agent-workspace-remote-work")
+(autoload 'agent-workspace-remote-bring-back "agent-workspace-remote-work" nil t)
+(autoload 'agent-workspace-remote-give-up "agent-workspace-remote-work" nil t)
 
 ;; Agent workspace's, loaded with its parts, maybe after this.  One set
 ;; already, yours or another package's, stays.
@@ -79,6 +83,9 @@
 (defvar agent-workspace-agent-runs-on-function)
 (unless (bound-and-true-p agent-workspace-agent-runs-on-function)
   (setq agent-workspace-agent-runs-on-function #'agent-workspace-remote--agent-place))
+
+;; Nothing of an agent's worktree is changed while its work is on a machine.
+(add-hook 'agent-workspace-work-elsewhere-functions #'agent-workspace-remote--work-elsewhere)
 
 (defconst agent-workspace-remote--program
   (expand-file-name "bin/agent-workspace-remote" (file-name-directory (or load-file-name buffer-file-name)))
@@ -122,6 +129,7 @@
 A flow's commands and agents aren't run by it any more.  nil: the rest of
 the unloading as usual."
   (agent-workspace-pane-remove 'machines)
+  (remove-hook 'agent-workspace-work-elsewhere-functions #'agent-workspace-remote--work-elsewhere)
   (when (eq agent-workspace-runs-on-function #'agent-workspace-remote--flow-command)
     (setq agent-workspace-runs-on-function nil))
   (when (eq agent-workspace-agent-runs-on-function #'agent-workspace-remote--agent-place)

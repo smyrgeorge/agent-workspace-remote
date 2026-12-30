@@ -78,14 +78,45 @@ Its session says why, and no work is lost:
 - **Before a turn,** the agent didn't get your prompt. See to what it says, a merge under way in the worktree here for
   example, and send the prompt again.
 - **After a turn,** the turn ends with that error, and the work stays on the machine. Your next prompt, or the agent's
-  next start, brings it back first. So does `agent-workspace-remote bring` in the worktree.
-- **When both sides changed,** nothing is overwritten: it names the files that changed here. Undo or stash them, then
-  send the next prompt.
+  next start, brings it back first. So does `M-x agent-workspace-remote-bring-back`, once the agent doesn't run.
+- **When both sides changed,** nothing is overwritten: it names the files that changed here, and the folder on the
+  machine with the other version. Undo or stash them, then send the next prompt.
 
 ## Stopping it
 
 Asleep, gone home, started again, or Emacs quitting: the agent is stopped on the machine too, with everything it
 started. What a turn that's cut off had done stays there, and comes back as the agent's next session starts.
+
+## If the connection is lost
+
+**For a while:** the agent goes on there. Its session says `the connection to buildbox was lost; trying again for 5
+minutes`, then `buildbox: connected again`, and what it wrote meanwhile comes.
+
+**For more than 5 minutes:** the agent goes home, and says why on its bar and in the Activity panel: `gone home: the
+connection to buildbox was lost for 5 minutes; its last work may still be there, and comes back as it starts again`. The
+machine stops it once it hasn't heard from your computer for 7 minutes. The same holds when Emacs was killed or your
+computer slept or was switched off during a turn: which side has the files is noted on disk, in the worktree's git folder.
+
+Until that work is back:
+
+- **The agent's next session brings it back first,** its commits and its uncommitted changes, and then starts, on them.
+  It's a new session: the conversation isn't gone on with. One that still ran on the machine is stopped before.
+- **With the machine still away, it doesn't start.** It's stuck, and says so. Wake it once the machine is reached again.
+- **When both sides changed, it doesn't start either.** It names the files that changed here, and the folder on the
+  machine with the other version. Nothing is overwritten. Undo or stash what changed here, and wake it.
+- **Its worktree here stays as it is:** on its branch, though its issue was given back, and no other agent takes that
+  branch.
+- **Forgetting the agent asks first,** and says that its last work may still be on the machine.
+
+Without starting it:
+
+| Command | What it does |
+|---|---|
+| `M-x agent-workspace-remote-bring-back` | Brings its work back. In the background: the Activity panel says how it went |
+| `M-x agent-workspace-remote-give-up` | Gives up what's on the machine, once you confirm it: the files here are the ones that count from then on. The machine needn't be reached |
+
+Work that you gave up stays in the agent's worktree on the machine until files are sent there again.
+`agent-workspace-remote bring`, in the worktree here, still gets it until then.
 
 ## What it can't do yet
 
@@ -94,5 +125,3 @@ started. What a turn that's cut off had done stays there, and comes back as the 
 - **A heavy command that it runs itself** takes no job's place on the machine, and waits for none
   ([`max_jobs`](machines.md#how-many-jobs-at-once)).
 - **Its role's other repositories** aren't sent.
-- **A connection lost for more than 5 minutes** ends its session ([If the connection
-  drops](agent.md#if-the-connection-drops)).
