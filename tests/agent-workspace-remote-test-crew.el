@@ -213,10 +213,13 @@ runs-on: heavy
 repositories:
   - ui: %s
   - flow: %s
-deny: Edit(/{worktree:ui}/kept/**)
+deny: Edit(%s{worktree:ui}/kept/**)
 ---
 Yours of ui is {worktree:ui}, and of flow {worktree:flow}.
-" (directory-file-name ui) (directory-file-name flow)))
+" (directory-file-name ui) (directory-file-name flow)
+              ;; A rule's path is ~/PATH or //PATH: the worktree's own is ~/PATH in
+              ;; the home folder, where the tests' folder may be, else /PATH.
+              (if (string-prefix-p "~" (abbreviate-file-name project)) "" "/")))
      (agent-workspace-remote-test-run--git project "commit" "--quiet" "-am" "Repositories")
      ,@body))
 
