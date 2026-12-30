@@ -2190,6 +2190,7 @@ get_files() {  # --get's, from the copy into $folder. Status 1: they aren't all 
 #   now/left                 what wasn't brought back, a name a line
 #   coming                   what's being put here, until it all is: a sync cut
 #                            off halfway leaves files that nobody changed here
+#                            (put_here)
 #   index, got/, lock/       ours, to see what changed, for what comes, and
 #                            for one sync at a time
 #
@@ -2973,6 +2974,8 @@ bring() {
     fail "$machine: the commits there changed meanwhile; nothing was changed. Run it again"
   what_comes
   stage
+  # The files took their time to come: somebody may have worked here meanwhile.
+  unchanged_here
   put_here
 }
 
@@ -2985,7 +2988,7 @@ unchanged_here() {
   differing <(files_of "$tmp/here") <(files_of "$base") >"$tmp/changed"
   if [ -e "$keep/coming" ]; then
     entries_in "$folder" "$tmp/changed" "$tmp/entries"
-    files_of "$keep/coming" | sort -u | comm -13 - "$tmp/entries" | name_of >"$tmp/changed"
+    sed -n 's/^file //p; s/^stays //p' "$keep/coming" | sort -u | comm -13 - "$tmp/entries" | name_of >"$tmp/changed"
   fi
   for what in branch head index busy; do
     now=$(field "$what" "$tmp/here") was=$(field "$what" "$base")
@@ -3007,7 +3010,14 @@ tracked() {  # tracked COMMIT: the files it has, a line each, sorted; not its su
   git -C "$folder" ls-tree -r -z "$1" | tr '\0' '\n' | grep -v '^160000 ' | cut -f 2- | sort -u
 }
 
-coming_names() { [ ! -e "$keep/coming" ] || files_of "$keep/coming" | name_of; }  # those a sync cut off put here
+coming_names() { [ ! -e "$keep/coming" ] || files_of "$keep/coming" | name_of; }  # those a sync cut off was to put here
+
+put_names() {  # those that it did, or deleted: another file of that name is yours
+  [ -e "$keep/coming" ] || return 0
+  coming_names >"$tmp/names"
+  entries_in "$folder" "$tmp/names" "$tmp/entries"
+  files_of "$keep/coming" | sort -u | comm -12 - "$tmp/entries" | name_of
+}
 
 # what_comes: the names of what changed there, by where they come from:
 # $tmp/from-there by rsync, $tmp/links-there, $tmp/from-git, all of them in
@@ -3023,7 +3033,8 @@ what_comes() {
   # What was put here by a sync cut off may be otherwise there by now.
   { tr '\0' '\n' <"$tmp/z"; differing "$tmp/there.files" <(files_of "$keep/now/there"); coming_names; } | sort -u >"$tmp/incoming"
   tracked "$head" >"$tmp/in-commit"
-  { tracked "$was"; files_of "$keep/now/here" | name_of; coming_names; } | sort -u | comm -23 - <(noted left) >"$tmp/known"
+  put_names >"$tmp/put"
+  { tracked "$was"; files_of "$keep/now/here" | name_of; cat "$tmp/put"; } | sort -u | comm -23 - <(noted left) >"$tmp/known"
   grep '^100' "$tmp/there.files" | name_of | comm -12 - "$tmp/incoming" >"$tmp/from-there"
   grep '^120000' "$tmp/there.files" | name_of | comm -12 - "$tmp/incoming" >"$tmp/links-there"
   name_of <"$tmp/there.files" | comm -13 - "$tmp/incoming" >"$tmp/rest"
@@ -3086,16 +3097,22 @@ stage() {
   fi
 }
 
+# note_coming: the lines it reads added to $keep/coming, all of them or none.
+note_coming() {
+  { [ ! -e "$keep/coming" ] || cat "$keep/coming"; cat; } >"$keep/coming.new" && mv -f "$keep/coming.new" "$keep/coming" ||
+    fail "$keep can't be written: run it again once it can"
+}
+
 # put_here: what $got has into $folder, then the commit and what's staged. Cut
-# off anywhere, the next one goes on, as $keep/coming says what's its own.
+# off anywhere, the next one goes on, as $keep/coming says what's its own:
+#   file ...     as in a state: a file as it's put here, or gone
+#   stays ...    the same, of one that isn't to be: how it is here, which git
+#                tells as a change once the commit is here
+#   head, index  as in a state
 put_here() {
   local path here at was
   was=$(field head "$tmp/here")
-  {
-    printf 'head %s\nindex %s\n' "$head" "$tree"
-    sed 's/^/file /' "$tmp/coming"
-    sed 's/^/file - - /' "$tmp/goes"
-  } >>"$keep/coming" || fail "$keep can't be written; nothing was changed"
+  sed 's/^/file - - /' "$tmp/goes" | note_coming || exit 125
   while IFS= read -r path; do
     here=$folder/$path
     ! behind_link "$folder" "$path" && { [ -L "$here" ] || [ -f "$here" ]; } || continue
@@ -3110,6 +3127,17 @@ put_here() {
   while IFS= read -r path; do
     [ -e "$got/$path" ] || [ -L "$got/$path" ] || printf '%s\n' "$path"
   done <"$tmp/comes" >"$tmp/not-placed"
+  entries_in "$folder" "$tmp/not-placed" "$tmp/stays"
+  {
+    printf 'head %s\nindex %s\n' "$head" "$tree"
+    sed 's/^/stays /' "$tmp/stays"
+    awk 'BEGIN { while ((getline name <ARGV[1]) > 0) out[name] = 1; ARGV[1] = "" }
+      { path = $0; sub(/^[^ ]+ [^ ]+ /, "", path) } !(path in out) { print "file " $0 }' "$tmp/not-placed" "$tmp/coming"
+    # A link here goes just before its file comes.
+    comm -23 "$tmp/comes" "$tmp/not-placed" | while IFS= read -r path; do
+      [ ! -L "$folder/$path" ] || printf 'file - - %s\n' "$path"
+    done
+  } | note_coming || exit 125
   while IFS= read -r -d '' at; do
     [ "$at" != "$got" ] || continue
     here=$folder/${at#"$got/"}

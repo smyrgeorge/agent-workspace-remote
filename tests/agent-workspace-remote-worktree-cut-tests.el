@@ -139,5 +139,73 @@ The agent goes on there after the cut."
     (agent-workspace-remote-test-worktree--bring machine dir)
     (agent-workspace-remote-test-worktree--same machine dir folder)))
 
+;; ====== WHAT ISN'T THE SYNC'S ======
+
+(ert-deftest agent-workspace-remote-worktree-cut/not-over-ignored ()
+  "What stays out of a bring stays out of the one after it was cut off.
+Whether .env there is committed, or deleted since; killed as the files here
+change, and once they have.  A file made here meanwhile isn't written over."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-worktree--new "a" "a\n" ".gitignore" "/.env*\n"))
+         (programs (agent-workspace-remote-worktree-cut-tests--programs machine dir))
+         (folder (agent-workspace-remote-test-worktree--send machine dir)))
+    (cl-flet ((there (script) (agent-workspace-remote-test-worktree--there machine folder script))
+              (text (file) (with-temp-buffer (insert-file-contents (expand-file-name file dir)) (buffer-string))))
+      (agent-workspace-remote-test-run--write dir ".env" "secret")
+      (there "echo theirs >.env; echo theirs >.env2; ln -s /etc/passwd out; git add -f .env .env2 out; git commit -q -m Env; echo x >>a")
+      (agent-workspace-remote-worktree-cut-tests--cut programs dir "^mv .*/got/" 1 nil "bring")
+      (agent-workspace-remote-test-run--write dir ".env2" "mine")
+      (agent-workspace-remote-worktree-cut-tests--cut programs dir "^rm -rf .*/next" 1 nil "bring")
+      (agent-workspace-remote-test-worktree--bring machine dir "not brought back, \\.env: a file of that name is here")
+      (should (equal '("secret" "mine" "a\nx\n") (mapcar #'text '(".env" ".env2" "a"))))
+      (should-not (file-symlink-p (expand-file-name "out" dir)))
+      (agent-workspace-remote-test-worktree--send machine dir)
+      (there "echo again >.env; git commit -q -a -m Again; echo y >>a")
+      (agent-workspace-remote-worktree-cut-tests--cut programs dir "^mv .*/got/" 1 nil "bring")
+      (there "git rm -q .env; git commit -q -m Gone")
+      (agent-workspace-remote-test-worktree--bring machine dir)
+      (should (equal "secret" (text ".env"))))))
+
+(ert-deftest agent-workspace-remote-worktree-cut/a-link-replaced ()
+  "A bring killed as it replaces a link here passes when run again.
+A link to a file, and one to a folder, by a link and by a file."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-worktree--new "a" "a\n" "b" "b\n" "folder/x" "x\n"))
+         (programs (agent-workspace-remote-worktree-cut-tests--programs machine dir)))
+    (agent-workspace-remote-test-machine-call
+     "sh" "-c" "cd \"$1\" && ln -s a l && ln -s folder k && git add l k && git commit -q -m Links" "sh" dir)
+    (let ((folder (agent-workspace-remote-test-worktree--send machine dir)))
+      (pcase-dolist (`(,script . ,what) '(("ln -sf b l" . "^mv .*/got/l") ("rm k; echo file >k" . "^mv .*/got/k")))
+        (agent-workspace-remote-test-worktree--there machine folder script)
+        (agent-workspace-remote-worktree-cut-tests--cut programs dir what 1 nil "bring")
+        (agent-workspace-remote-test-worktree--bring machine dir)
+        (agent-workspace-remote-test-worktree--same machine dir folder)
+        (agent-workspace-remote-test-worktree--send machine dir))
+      (should (equal '("x") (directory-files (expand-file-name "folder" dir) nil "\\`[^.]"))))))
+
+(ert-deftest agent-workspace-remote-worktree-cut/changed-during-a-bring ()
+  "An edit, or a commit, made here while the files come is kept: refused."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-worktree--new "a" "a\n" "b" "b\n"))
+         (folder (agent-workspace-remote-test-worktree--send machine dir))
+         (bin (file-name-as-directory (make-temp-file (expand-file-name "bin-" agent-workspace-remote-test-tmp) t)))
+         (path (concat bin path-separator (agent-workspace-remote-test-machine-path machine))))
+    (agent-workspace-remote-test-worktree--there machine folder "echo there >>a; git commit -q -a -m There; echo more >>a")
+    (pcase-dolist (`(,change ,undo ,says)
+                   '(("echo mine >a" "git checkout -q a" "^  a$")
+                     ("echo mine >b; git commit -q -a -m Mine" "git reset -q --hard HEAD~1" "^  (the commit: ")))
+      (write-region (format "#!/bin/sh\n(cd %s && %s) >/dev/null\nexec %s \"$@\"\n"
+                            (shell-quote-argument dir) change (shell-quote-argument (executable-find "rsync")))
+                    nil (concat bin "rsync") nil 'silent)
+      (set-file-modes (concat bin "rsync") #o755)
+      (let ((run (agent-workspace-remote-test-command path dir "bring" "--project" (agent-workspace-remote-test-run--project))))
+        (agent-workspace-remote-test-ends run 1 says)
+        (should (string-match-p "nothing was changed\\." (plist-get run :err))))
+      (should (equal (if (string-search ">a" change) "mine" "a")
+                     (agent-workspace-remote-test-machine-call "cat" (expand-file-name "a" dir))))
+      (agent-workspace-remote-test-machine-call "sh" "-c" (concat "cd \"$1\" && " undo) "sh" dir))
+    (agent-workspace-remote-test-worktree--bring machine dir)
+    (agent-workspace-remote-test-worktree--same machine dir folder)))
+
 (provide 'agent-workspace-remote-worktree-cut-tests)
 ;;; agent-workspace-remote-worktree-cut-tests.el ends here
