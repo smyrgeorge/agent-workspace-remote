@@ -3258,7 +3258,13 @@ send_and_bring() {
     return "$status"
   fi
   # What it's refused for is most often that. If not, it's said by the second.
-  sync_command bring "${where[@]}" || return
+  sync_command bring --if-any "${where[@]}"
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    # Failed, that may have nothing to do with why the send was refused.
+    [ "$status" -ne 125 ] || cat "$tmp/said" >&2
+    return "$status"
+  fi
   sync_command send "$@"
 }
 
@@ -3321,7 +3327,7 @@ what_to_send() {
 
 bring() {
   local usage='agent-workspace-remote bring [--folder DIR] [--project DIR]'
-  local project="" folder=. trusted="" was head tree sync
+  local project="" folder=. trusted="" if_any="" was head tree sync
   while [ $# -gt 0 ]; do
     case $1 in --folder=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
@@ -3329,6 +3335,8 @@ bring() {
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
         case $1 in --folder) folder=$2 ;; --project) project_is "$2" ;; esac
         shift 2 ;;
+      # For send --bring: nothing there to bring back is no failure.
+      --if-any) if_any=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "bring: unknown argument \"$1\"; $usage" ;;
     esac
@@ -3337,6 +3345,7 @@ bring() {
   run=${tmp##*.}
   folder_here
   machine=$(noted machine)
+  [ -n "$machine" ] || [ -z "$if_any" ] || return 0
   [ -n "$machine" ] || fail "$folder wasn't sent to a machine: there's nothing to bring back"
   share_connection
   ask check "$project" "$machine"
@@ -3345,8 +3354,11 @@ bring() {
   connected "nothing was brought back"
 
   look back
-  ! grep -q "^$run fresh\$" "$held" ||
+  if grep -q "^$run fresh\$" "$held"; then
+    # Cut off as it put the files here, they aren't all here.
+    [ -z "$if_any" ] || [ -e "$keep/coming" ] || return 0
     fail "$machine: the last send to it was cut off, or its worktree there is gone: the files are here. Send them again"
+  fi
   if cmp -s "$tmp/there" "$keep/now/there" && [ ! -e "$keep/coming" ]; then
     echo here >"$keep/now/owner" || fail "$keep can't be written"
     return

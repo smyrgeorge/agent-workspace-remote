@@ -257,5 +257,49 @@ Not while it has work that isn't back.  Then its clone, once the project's gone.
     (should (eql 0 (plist-get (agent-workspace-remote-test-worktree--call machine dir "send" "--on" "heavy" "--bring") :status)))
     (should (string-search "+three" (agent-workspace-remote-test-worktree--same machine dir there)))))
 
+(defun agent-workspace-remote-worktree-tests--merging (dir)
+  "Leave a merge under way in DIR, which has the file one."
+  (agent-workspace-remote-test-machine-call
+   "sh" "-c" (concat "cd \"$1\" && { git rev-parse -q --verify theirs || { git switch -qc theirs; echo theirs >one;"
+                     " git commit -qam Theirs; git switch -qc ours HEAD~; echo ours >one; git commit -qam Ours; }; };"
+                     " git merge theirs; [ -n \"$(git ls-files --unmerged)\" ]")
+   "sh" dir))
+
+(ert-deftest agent-workspace-remote-worktree/send-and-bring-refused ()
+  "With --bring and nothing to bring back, it says why the send is refused.
+The worktree was never sent, or the one there is gone."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-worktree--new "one" "one\n")))
+    (cl-flet ((refused ()
+                (let ((run (agent-workspace-remote-test-worktree--call machine dir "send" "--on" "heavy" "--bring")))
+                  (agent-workspace-remote-test-ends run 1 "has a merge under way, which can't be sent")
+                  (should (equal (plist-get run :out) ""))
+                  (should-not (string-match-p "to bring back\\|Send them again" (plist-get run :err))))))
+      (agent-workspace-remote-worktree-tests--merging dir)
+      (refused)
+      (agent-workspace-remote-test-run--git dir "merge" "--abort")
+      (let ((there (agent-workspace-remote-test-worktree--send machine dir "--bring")))
+        (agent-workspace-remote-test-run--on-machine machine "rm -rf \"$1\"" (string-remove-suffix "/files" there)))
+      (agent-workspace-remote-worktree-tests--merging dir)
+      (refused))))
+
+(ert-deftest agent-workspace-remote-worktree/send-and-bring-not-reached ()
+  "With --bring, both are said: the send's refusal, and why nothing came back.
+The machine that had the files last isn't reached; the one they go to is."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (project (agent-workspace-remote-test-buildbox-project nil :other '(:host "nowhere.invalid" :labels ["other"])))
+         (dir (agent-workspace-remote-test-worktree--new "one" "one\n")))
+    (agent-workspace-remote-test-trust project "other")
+    (agent-workspace-remote-test-worktree--send machine dir)
+    (agent-workspace-remote-test-worktree--bring machine dir)
+    (write-region "other\n" nil
+                  (expand-file-name "agent-workspace-remote/now/machine"
+                                    (agent-workspace-remote-test-machine-call "git" "-C" dir "rev-parse" "--absolute-git-dir"))
+                  nil 'silent)
+    (agent-workspace-remote-worktree-tests--merging dir)
+    (let ((run (agent-workspace-remote-test-command-on machine dir "send" "--on" "heavy" "--bring" "--project" project)))
+      (agent-workspace-remote-test-ends run 125 "other can't be reached over SSH")
+      (should (string-match-p "has a merge under way, which can't be sent" (plist-get run :err))))))
+
 (provide 'agent-workspace-remote-worktree-tests)
 ;;; agent-workspace-remote-worktree-tests.el ends here
