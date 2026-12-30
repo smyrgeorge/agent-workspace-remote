@@ -37,7 +37,8 @@ A crew's flow runs a merge's suite, or a step's command, on a machine with `runs
 ([A crew's flows on another machine](docs/flows.md)).
 
 A program that's talked to, as a coding agent is, runs on a machine with its input and output here, through a dropped
-connection ([Running an agent on another machine](docs/agent.md)).
+connection ([Running an agent on another machine](docs/agent.md)). There, `agent-workspace`, `bd` and `agent-ui` run on
+your computer, if they're what an agent may ask for ([The crew's commands on another machine](docs/crew-commands.md)).
 
 A worktree goes to a machine with its branch, its commits and its uncommitted changes, in a clone there where git works,
 and what changed there comes back the same way ([An agent's worktree on another machine](docs/worktree.md)).
@@ -104,6 +105,7 @@ machines](docs/machines.md), then trust each with `M-x agent-workspace-remote-tr
 - [The machines' pane](docs/machines-pane.md)
 - [Running a command on another machine](docs/run.md)
 - [Running an agent on another machine](docs/agent.md)
+- [The crew's commands on another machine](docs/crew-commands.md)
 - [An agent's worktree on another machine](docs/worktree.md)
 - [A crew's flows on another machine](docs/flows.md)
 

@@ -60,7 +60,9 @@
 #                                does the end of its input, 5 seconds later if
 #                                COMMAND hasn't ended by itself. It sends no
 #                                file, waits for no place, and has no time
-#                                limit.
+#                                limit. There, agent-workspace, bd and
+#                                agent-ui run here what an agent may ask for,
+#                                and refuse the rest (docs/crew-commands.md).
 #   agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR]
 #                                [--send PATH]... [--project DIR]
 #                                DIR's worktree (default: this folder's) made
@@ -1688,6 +1690,8 @@ stop_job() {  # the job stopped on $host, if it was begun, as this command ends 
 #                            read while it's written over may be cut off, and
 #                            then the two aren't the same
 #   closed                   the end of its input came
+#   bin/, asks/              the crew's commands for it, and what it asked them
+#                            for (WHAT AN AGENT ASKS FOR)
 #   in.pipe, out.pipe, err.pipe
 #                            its input and its output, carried from in/ and to
 #                            out and err by shells of ours
@@ -1719,6 +1723,18 @@ agent_script() {  # agent_script COMMAND [ARG...]
   command_script 0
   printf '%s\n' "$COUNT"
   cat <<'EOS'
+crew_commands() {
+  for name in agent-workspace bd agent-ui; do
+    write_command >"$dir/bin/$name" && chmod 700 "$dir/bin/$name" || return 1
+  done
+}
+write_command() {
+  cat <<'END OF IT'
+EOS
+  crew_script
+  cat <<'EOS'
+END OF IT
+}
 feed() {
   number=1
   while :; do
@@ -1755,9 +1771,11 @@ main() {
     case $ps in *" aw-remote-job-$old"*) ;; *) [ "$old" = "$run" ] || rm -rf "$copy/runs/$old" ;; esac
   done
   dir=$HOME/$copy/runs/$run
-  mkdir "$dir" && mkdir "$dir/files" "$dir/in" && : >"$dir/out" && : >"$dir/err" &&
-    mkfifo "$dir/in.pipe" "$dir/out.pipe" "$dir/err.pipe" "$dir/fed" "$dir/wake" && cd "$dir/files" ||
+  mkdir "$dir" && mkdir "$dir/files" "$dir/in" "$dir/asks" "$dir/bin" && : >"$dir/out" && : >"$dir/err" &&
+    mkfifo "$dir/in.pipe" "$dir/out.pipe" "$dir/err.pipe" "$dir/fed" "$dir/wake" && crew_commands && cd "$dir/files" ||
     no "~/$copy/runs can't be written"
+  PATH=$dir/bin:$PATH
+  export PATH
   echo "$run started"
   exec </dev/null >/dev/null 2>&1
   feed 3<>"$dir/fed" >"$dir/in.pipe" &
@@ -1774,8 +1792,10 @@ EOS
 # its input only from then on: until then its sh may read ahead. The pieces sent
 # start after that one: one that came is emptied here, maybe as it's sent again.
 # Then, each time there's something, "RUN new OUT ERR PIECE END": as
-# more_script's, and the last piece that came. It reads the pieces: the number
-# and the size on a line, then as many bytes.
+# more_script's, and the last piece that came. And for each request of the
+# agent's, "RUN ask ID ARGS DATA", then as many bytes: those not answered yet
+# on each connection anew. It reads the pieces: the number and the size on a
+# line, then as many bytes.
 stream_script() {
   assigned copy "$copy"
   assigned run "$run"
@@ -1841,6 +1861,18 @@ came() {  # $piece: the last that came whole, $told or after it
   while [ -e "in/$((piece + 1)).whole" ]; do piece=$((piece + 1)); done
 }
 lives() { case $(ps -A -o args=) in *" aw-remote-job-$run"*) ;; *) return 1 ;; esac; }
+requests() {
+  for ask in asks/*; do
+    # Only ours, made whole: neither ID.part nor what else may be there.
+    case ${ask#asks/} in *[!0-9-]*) continue ;; esac
+    [ -s "$ask/sizes" ] && [ ! -e "$ask/answer" ] && [ ! -e "$ask/sent.$asked" ] || continue
+    # A copy: who asked may be stopped meanwhile, and its files gone.
+    { cat "$ask/args" "$ask/data" >asking && read -r args data <"$ask/sizes" && : >"$ask/sent.$asked"; } 2>/dev/null &&
+      [ "$(($(wc -c <asking)))" -eq "$((args + data))" ] || continue
+    echo "$run ask ${ask#asks/} $args $data"
+    cat asking
+  done
+}
 main() {
   LC_ALL=C; export LC_ALL
   cd && cd "$copy/runs/$run" || {
@@ -1862,6 +1894,7 @@ main() {
   receiver=$!
   end='' idle='' woken=1
   while :; do
+    requests
     # Before the sizes: once it ended, they grow no more.
     [ ! -f status ] || read -r end <status
     last=$end
@@ -1937,29 +1970,36 @@ known() {  # the pieces up to $piece came there: emptied, and counted in $came
   done
 }
 
+read_bytes() {  # read_bytes SIZE: the next SIZE bytes that come, in $tmp/new-output. Status 1: lost halfway, they're asked for again
+  local size=0 said had
+  : >"$tmp/new-output"
+  while [ "$size" -lt "$1" ]; do
+    had=$size
+    # One read, of no more than what's left of it.
+    # shellcheck disable=SC2034 # count reads it
+    said=$(dd bs="$(($1 - had))" count=1 2>&1 >>"$tmp/new-output")
+    count "$tmp/new-output" "$had"
+    [ "$size" -gt "$had" ] || return 1
+  done
+}
+
 # show_stream: what comes from there shown, and in $tmp/at how far it is: the last
 # piece that came there, the bytes of the output and of the errors shown, and
 # how it ended. Status 3: it can't be written here.
 show_stream() {
-  local mark="" word="" out err piece end length said size had
+  local mark="" word="" out err piece end
   # A login shell may print before.
   until [ "$mark $word" = "$run attached" ]; do read -r mark word piece || return 0; done
   known
   echo "$came" >"$tmp/attached"
   echo >&5
   [ -z "$lost" ] || note "$machine: connected again"
-  while read -r mark word out err piece end && [ "$mark $word" = "$run new" ]; do
-    length=$((out + err)) size=0
-    : >"$tmp/new-output"
-    while [ "$size" -lt "$length" ]; do
-      had=$size
-      # One read, of no more than what's left of it.
-      # shellcheck disable=SC2034 # count reads it
-      said=$(dd bs="$((length - had))" count=1 2>&1 >>"$tmp/new-output")
-      count "$tmp/new-output" "$had"
-      # Lost halfway: asked for again.
-      [ "$size" -gt "$had" ] || return 0
-    done
+  while read -r mark word out err piece end; do
+    case "$mark $word" in
+      "$run new") read_bytes "$((out + err))" || return 0 ;;
+      "$run ask") note_request "$out" "$err" "$piece" || return 0; continue ;;
+      *) return 0 ;;
+    esac
     if [ "$err" -gt 0 ]; then
       show_new "$out" "$err" || return 3
     elif [ "$out" -gt 0 ]; then
@@ -1978,6 +2018,15 @@ unstream() {  # what stream and read_input started, ended
     [ -z "$pid" ] || ended "$pid"
   done
   sending="" linked="" showing="" reading=""
+  [ -n "$answering" ] || return 0
+  ended "$answering"
+  answering=""
+  # Its children, which would go on without it.
+  for pid in "$tmp"/asks/*/pid; do
+    [ -s "$pid" ] || continue
+    read -r pid <"$pid"
+    while kill "$pid" 2>/dev/null; do sleep 0.05; done
+  done
 }
 
 # stream: both ways until its end, in $end. A lost connection is tried again.
@@ -1990,7 +2039,7 @@ stream() {
     rm -f "$tmp/attached"
     send_input >"$tmp/to" 2>/dev/null &
     sending=$!
-    "${SSH[@]}" -- "$host" "exec sh -s aw-remote-stream-$run" <"$tmp/to" >"$tmp/from" 2>"$tmp/ssh" 5>&- 6<&- &
+    "${SSH[@]}" -- "$host" "exec sh -s aw-remote-stream-$run" <"$tmp/to" >"$tmp/from" 2>"$tmp/ssh" 5>&- 6<&- 7>&- &
     linked=$!
     show_stream <"$tmp/from" &
     showing=$!
@@ -2032,8 +2081,8 @@ agent() {
   new_tmp
   share_connection
   copy=$root/agents run=${tmp##*.}
-  { mkdir "$tmp/in" && mkfifo "$tmp/wake"; } || fail "the temp folder can't be written"
-  exec 5<>"$tmp/wake"
+  { mkdir "$tmp/in" "$tmp/asks" && mkfifo "$tmp/wake" "$tmp/requests"; } || fail "the temp folder can't be written"
+  exec 5<>"$tmp/wake" 7<>"$tmp/requests"
 
   while :; do
     ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
@@ -2043,6 +2092,7 @@ agent() {
     note "$machine can't be reached over SSH"
     tried+=("$machine")
   done
+  send_packages
   agent_script "$@" >"$tmp/job"
   # Whoever stops an agent may not wait long: once it's told there, the machine
   # sees to it.
@@ -2051,12 +2101,265 @@ agent() {
   say_alive
   read_input >/dev/null 2>&1 &
   reading=$!
+  answer_requests >/dev/null 2>&1 </dev/null &
+  answering=$!
   stream
   [ "$end" = closed ] || how_it_ended "the machine was started again"
   job_read
   # As when it's interrupted: it was stopped from here.
   [ "$end" != closed ] || exit 130
   exit "$status"
+}
+
+# ====== WHAT AN AGENT ASKS FOR ======
+
+# agent-workspace, bd and agent-ui, there, are a script of ours, first in the
+# agent's PATH: it hands its arguments and what it reads over here, and waits.
+# The command is run here, a child of this one's, if it's one that an agent
+# there may ask for: Emacs says so (agent-workspace-remote-crew.el).
+#
+# There, runs/RUN/asks/ has a folder for each request, ID, made whole as
+# ID.part first:
+#   args                     the command's name, then its arguments, a NUL
+#                            after each: "=TEXT"; "@SIZE", a file it named,
+#                            whose bytes are in `data'; "<SIZE", what it reads,
+#                            the last one, if it reads something
+#   data                     those bytes, in that order
+#   sizes                    of the two, on a line
+#   sent.N                   it was sent on the connection N
+#   answer                   "STATUS OUT ERR" on a line, then the output and the
+#                            errors, as many bytes of each
+# Here, $tmp/asks/ID has args and data, then what comes of it. A folder that's
+# there is a request that ran: one sent again, on another connection, runs no
+# second time.
+
+# How large a request may be, 8 MB.
+largest=$((8 * 1024 * 1024))
+
+# $0 is the command: runs/RUN/bin/NAME, or NAME in the bin/ of a package that
+# was sent (send_packages), where the agent's own run is in its environment.
+crew_script() {
+  echo '#!/bin/sh'
+  assigned runs "$root/agents/runs"
+  assigned largest "$largest"
+  printf '%s\n' "$NAP"
+  cat <<'EOS'
+# The crew's command, for an agent that works here and whose crew doesn't: it's
+# run on the crew's computer, if it may be, over the connection that the agent
+# has. Made by agent-workspace-remote.
+name=${0##*/}
+no() { printf '%s: %s\n' "$name" "$1" >&2; exit 125; }
+run=${0%/*}/..
+[ -p "$run/wake" ] || run=$HOME/$runs/${AGENT_WORKSPACE_REMOTE_JOB:-none}
+[ -p "$run/wake" ] || no "only an agent that agent-workspace-remote runs here may ask for it"
+umask 077
+ask=$run/asks/$(date +%s)-$$
+size=0 stdin='' next='' ended='' words=0 last=''
+item() { printf '%s\0' "$1" >>"$ask.part/args"; }
+bytes() {  # bytes KIND WHAT <FILE: its content sent, as KIND
+  had=$size
+  head -c "$((largest + 1 - had))" >>"$ask.part/data" || no "$2 can't be read"
+  size=$(($(wc -c <"$ask.part/data")))
+  [ "$size" -le "$largest" ] || no "$2 is too large: 8 MB at most"
+  item "$1$((size - had))"
+}
+file() {  # file PATH, or - for the input
+  if [ "$1" = - ]; then
+    stdin=1
+    item "=-"
+  elif [ -d "$1" ] || [ ! -r "$1" ]; then
+    no "$1 can't be read"
+  else
+    bytes @ "$1" <"$1"
+  fi
+}
+trap 'rm -rf "$ask.part" "$ask"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir "$ask.part" && : >"$ask.part/data" && item "=$name" || no "$run/asks can't be written"
+# Which options name a file; and whether the command reads its input, as it may
+# be one that never ends.
+case "$name ${1:-}" in
+  "agent-workspace finish") files=' --notes-file ' ;;
+  bd\ *) files=' --body-file --design-file ' ;;
+  *) files=' ' ;;
+esac
+for arg do
+  if [ "$next" = file ]; then
+    next=''
+    file "$arg"
+    continue
+  fi
+  option=${arg%%=*}
+  if [ -z "$ended$next" ]; then
+    case "$files" in
+      *" $option "*)
+        item "=$option"
+        if [ "$option" = "$arg" ]; then next=file; else file "${arg#*=}"; fi
+        continue ;;
+    esac
+  fi
+  item "=$arg"
+  if [ -n "$next" ]; then next=''; continue; fi
+  [ -z "$ended" ] || continue
+  case "$name $1:$arg" in
+    bd\ *:--) ended=1 ;;
+    bd\ *:--stdin|bd\ *:--stdin=true) stdin=1 ;;
+    "agent-workspace send:-") stdin=1 ;;
+    "agent-workspace send:--to") next=value ;;
+    "agent-workspace send:send"|"agent-workspace send:-"?*) ;;
+    "agent-workspace send:"*) ended=1 ;;
+    agent-ui\ *:--canvas|agent-ui\ *:--dashboard) next=value ;;
+    agent-ui\ *:--*) ;;
+    agent-ui\ *)
+      words=$((words + 1)) last=$arg
+      [ "$words" -gt 1 ] || operation=$arg ;;
+  esac
+done
+if [ "$name" = agent-ui ] && [ ! -t 0 ]; then
+  # Its JSON, when it isn't an argument.
+  case "${operation:-} $words" in
+    "show 1"|"batch 1"|"render 1"|"update 2"|"append 2") stdin=1 ;;
+    "show 2"|"batch 2"|"render 2"|"update 3"|"append 3") [ -n "$last" ] || stdin=1 ;;
+  esac
+fi
+[ -z "$stdin" ] || bytes '<' "its input"
+args=$(($(wc -c <"$ask.part/args")))
+[ "$((args + size))" -le "$largest" ] || no "its arguments are too large: 8 MB at most"
+echo "$args $size" >"$ask.part/sizes" && mv "$ask.part" "$ask" || no "$run/asks can't be written"
+echo 1 1<>"$run/wake"
+until [ -e "$ask/answer" ]; do
+  [ -d "$ask" ] || no "the agent's run is over, and nobody answers"
+  nap
+done
+read -r status out err <"$ask/answer"
+[ "$out" -eq 0 ] || tail -n +2 "$ask/answer" | head -c "$out"
+[ "$err" -eq 0 ] || tail -c "$err" "$ask/answer" >&2
+exit "$status"
+EOS
+}
+
+# send_packages: the skills of the crew's commands, and the docs these name, for
+# the agent to read there, in ~/$root/agents/packages/. Each is a folder as
+# here, by its folder's name (copy_name), with our script as its command.
+# Without them the agent can work: it's said, and no more.
+send_packages() {
+  local name from part there parts
+  ask packages "$project"
+  tail -n +2 "$asked/reply" >"$tmp/packages"
+  { mkdir "$tmp/bin" && crew_script >"$tmp/bin/command" && chmod 755 "$tmp/bin/command"; } ||
+    fail "the temp folder can't be written"
+  while read -r name from; do
+    there=$copy/packages/$(copy_name "$from")
+    parts=()
+    for part in skills docs starters; do
+      [ ! -d "$from/$part" ] || parts+=("$from/$part")
+    done
+    { mkdir -p "$tmp/bin/$name/bin" && cp "$tmp/bin/command" "$tmp/bin/$name/bin/$name"; } ||
+      fail "the temp folder can't be written"
+    # shellcheck disable=SC2016 # expanded there
+    { assigned there "$there"; echo '{ cd && umask 077 && mkdir -p "$there"; exit; }'; } >"$tmp/package"
+    # Links followed: a package's files may be links to another folder's.
+    on_host "$tmp/package" >/dev/null 2>&1 </dev/null &&
+      rsync -rLpt --delete --exclude=images -e "${SSH[*]}" "${parts[@]}" "$tmp/bin/$name/bin" "$host:$there/" \
+        >/dev/null 2>"$tmp/ssh" </dev/null ||
+      note "$machine: the skill of $name couldn't be sent, so the agent can't read it there: $(grep -v "$mux_noise" "$tmp/ssh" | tail -n 1 | plain_text)"
+  done <"$tmp/packages"
+}
+
+note_request() {  # note_request ID ARGS DATA: read into $tmp/asks/ID, for answer_requests. Status 1: lost halfway, or none of ours
+  case $1 in *[!0-9-]*|*-*-*|-*|*-) return 1 ;; ?*-?*) ;; *) return 1 ;; esac
+  case $2$3 in *[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 40 ] && [ -n "$2" ] && [ -n "$3" ] && [ "${#2}" -le 8 ] && [ "${#3}" -le 8 ] &&
+    [ "$(($2 + $3))" -le "$largest" ] || return 1
+  read_bytes "$(($2 + $3))" || return 1
+  [ ! -e "$tmp/asks/$1" ] || return 0
+  mkdir "$tmp/asks/$1" && head -c "$2" "$tmp/new-output" >"$tmp/asks/$1/args" &&
+    tail -c "+$(($2 + 1))" "$tmp/new-output" >"$tmp/asks/$1/data" || return 1
+  echo "$1" >&7
+}
+
+# answer_requests: each that comes, several at once. In a process that lasts as
+# long as this command: the one that reads the stream ends with its connection,
+# and what's asked for has to stay a descendant of the agent's session.
+answer_requests() {
+  local id
+  while :; do
+    # Nobody ends it if this command was killed outright.
+    read -r -t 10 -u 7 id || { kill -0 $$ 2>/dev/null || exit 0; continue; }
+    while [ "$(jobs -r | wc -l)" -ge 16 ]; do sleep 0.2; done
+    answer_request "$id" &
+  done
+}
+
+answer_request() {  # answer_request ID: run, and its answer taken there, however often the connection is lost
+  local dir=$tmp/asks/$1 pid="" status size script tries=0
+  trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null; exit 0' TERM
+  # bash 3.2 doesn't know a subshell's own.
+  # shellcheck disable=SC2016 # expanded there
+  sh -c 'echo "$PPID"' >"$dir/pid"
+  crew_command "$dir" >"$dir/out" 2>"$dir/err" 5>&- 6<&- 7>&- &
+  pid=$!
+  wait "$pid"
+  status=$?
+  { echo "$status $(($(wc -c <"$dir/out"))) $(($(wc -c <"$dir/err")))"; cat "$dir/out" "$dir/err"; } >"$dir/answer"
+  size=$(($(wc -c <"$dir/answer")))
+  while :; do
+    tries=$((tries + 1))
+    # 3: who asked is gone. By sh -c: the answer is what it reads. A file for
+    # each try, as a lost one may still write there.
+    script="unset CDPATH; cd && cd $copy/runs/$run/asks/$1 || exit 3; cat >answer.$tries; [ \$((\$(wc -c <answer.$tries))) -eq $size ] && mv answer.$tries answer"
+    "${SSH[@]}" -- "$host" "exec sh -c '$script'" <"$dir/answer" >/dev/null 2>&1 5>&- 6<&- 7>&- &
+    pid=$!
+    wait "$pid"
+    case $? in 0|3) break ;; esac
+    sleep 2 &
+    pid=$!
+    wait "$pid"
+  done
+  pid=""
+  # Its folder stays, and says that it ran.
+  rm -rf "${dir:?}"/*
+}
+
+crew_command() {  # crew_command DIR: the request in DIR run, in this shell's place; or why not, and 125
+  local dir=$1 item at=0 size file files=0 input="" args=() items=() program folder bring
+  while IFS= read -r -d '' item; do
+    case $item in
+      =*) args+=("${item#=}"); items+=("$item"); continue ;;
+      [@\<]*) size=${item#?} ;;
+      *) fail "the request can't be read" ;;
+    esac
+    case $size in ""|*[!0-9]*) fail "the request can't be read" ;; esac
+    files=$((files + 1))
+    file=$dir/file.$files
+    tail -c "+$((at + 1))" "$dir/data" | head -c "$size" >"$file"
+    at=$((at + size))
+    case $item in
+      @*) args+=("$file"); items+=("@$file") ;;
+      *) input=$file ;;
+    esac
+  done <"$dir/args"
+  case ${items[0]:-} in =*) ;; *) fail "the request can't be read" ;; esac
+  # ask's folders.
+  tmp=$dir
+  ask crew "$project" "$$" "$PWD" "$input" "${args[0]}" "${items[@]:1}"
+  { read -r _; read -r program; read -r folder; read -r bring; } <"$asked/reply"
+  if [ -n "$bring" ]; then
+    trap 'kill $!; exit 143' TERM
+    "$self" bring --folder "$folder" --project "$project" >&2 </dev/null &
+    wait $! || {
+      size=$?
+      note "${args[0]} ${args[1]} didn't run: the work on $machine has to come back first, and it didn't"
+      exit "$size"
+    }
+    trap - TERM
+  fi
+  cd "$folder" || fail "$folder can't be entered"
+  exec <"${input:-/dev/null}"
+  if [ -n "$locale" ]; then LC_ALL=$locale; else unset LC_ALL; fi
+  exec "$program" "${args[@]:1}"
 }
 
 # ====== THE FILES BROUGHT BACK ======
@@ -3897,11 +4200,12 @@ check() {
   each_machine check_machine "not checked" 3
 }
 
+case $0 in /*) self=$0 ;; *) self=$PWD/$0 ;; esac
 # Names compared and sorted as bytes.
 locale=${LC_ALL:-}
 export LC_ALL=C
 lists=0 asks=0 tmp="" copy="" run="" asked="" waited="" over="" held="" pulse="" begun="" ticket="" place="" queued="" job="" started="" told_unsent=$nl
-told_cancelled="the user cancelled the job" watching="" feeding="" sending="" linked="" showing="" reading="" patience=125 opened="" job_run="" host="" machine=""
+told_cancelled="the user cancelled the job" watching="" feeding="" sending="" linked="" showing="" reading="" answering="" patience=125 opened="" job_run="" host="" machine=""
 locked="" keep="" got="" our_ref=refs/worktree/agent-workspace-remote not_sent="the command didn't run"
 [ $# -gt 0 ] || { usage >&2; exit 125; }
 case $1 in

@@ -17,10 +17,11 @@ A crew's agents don't use it by themselves yet: it's what they need first.
 
 - **Your Emacs runs,** as for [`run`](run.md): it reads the project's list, and asks you [whether you trust the
   machine](machines.md#trusting-a-machine).
-- **What it needs:** `ssh` here, `sh` and `ps` on the machine, and the program itself.
-- **The program** is run as it is, by no shell. Its environment and its `PATH` are what `ssh HOST COMMAND` has there.
+- **What it needs:** `ssh` and `rsync` here, `sh`, `ps` and `rsync` on the machine, and the program itself.
+- **The program** is run as it is, by no shell. Its environment and its `PATH` are what `ssh HOST COMMAND` has there,
+  with [the crew's commands](crew-commands.md) first: `agent-workspace`, `bd` and `agent-ui` there run on your computer.
 - **Its folder** is empty, a new one each time, in `~/.cache/agent-workspace-remote/agents/` on the machine. It goes once
-  the program has ended. No file is sent.
+  the program has ended. No file of yours is sent, only [the skills](crew-commands.md#the-skills) of the crew's commands.
 - **No place, no time limit:** it doesn't count in the machine's `max_jobs`, nor does `timeout_minutes` stop it. The
   machines' pane doesn't list it.
 

@@ -16,6 +16,8 @@ over SSH, for its heavy jobs and later its agents. It's being built: [what works
   exit status.
 - [Running an agent on another machine](agent.md): `agent-workspace-remote agent`, a program there whose input and output
   are here, what happens if the connection drops, stopping it, its exit status.
+- [The crew's commands on another machine](crew-commands.md): what an agent there may ask for of `agent-workspace`, `bd`
+  and `agent-ui`, what's refused, the files it names, the skills it reads.
 - [An agent's worktree on another machine](worktree.md): `agent-workspace-remote send` and `bring`, the clone there, what
   travels each way, what happens when both sides changed or a sync is cut off.
 - [A crew's flows on another machine](flows.md): `runs-on` in a flow's file, what runs where, a machine that fails,
