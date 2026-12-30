@@ -88,8 +88,11 @@ acp.el, which kills what's here 5 seconds later."
         (unless (eq how 'end) (should (< (- (float-time) since) 5)))
         ;; One of its processes ignores TERM: the machine kills it by itself.
         (agent-workspace-remote-test-jobs--none-left machine (format "sleep %d" seconds))))
-    (should (equal "" (agent-workspace-remote-test-run--on-machine
-                       machine "ls .cache/agent-workspace-remote/agents/runs")))))
+    ;; The machine removes them by itself, once it's told that they were read.
+    (agent-workspace-remote-test-wait
+     (lambda () (equal "" (agent-workspace-remote-test-run--on-machine
+                           machine "ls .cache/agent-workspace-remote/agents/runs")))
+     "a run is still on the machine")))
 
 ;; The script has the operation's own `carry' and `new', whose processes would
 ;; make it too slow to meet a size half written: `dd' says that 7 bytes came.
@@ -99,7 +102,8 @@ dir=. last='' seen=0 reads=0
 wake() { :; }
 dd() { echo '7 bytes copied' >&2; [ ! -e stop ]; }
 carry out &
-while [ $reads -lt 20000 ]; do
+# On a busy computer the one that writes may get far behind.
+while [ $reads -lt 20000 ] || { [ $seen -le 700 ] && [ $reads -lt 2000000 ]; }; do
   new out $seen
   [ $new -ge 0 ] || { echo \"$((seen + new)) read after $seen\"; break; }
   seen=$((seen + new)) reads=$((reads + 1))
