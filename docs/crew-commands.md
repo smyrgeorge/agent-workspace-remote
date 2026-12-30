@@ -28,7 +28,14 @@ refused with a message, its exit status 125, and nothing runs.
 | `flows [NAME]` | |
 
 **`finish` brings the agent's work back first:** its commits and its uncommitted changes, as
-[`bring`](worktree.md) does. If they can't be brought back, `finish` doesn't run, and says why.
+[`bring`](worktree.md) does, those in its role's [other repositories](crew-agents.md#its-roles-other-repositories) too.
+If they can't be brought back, `finish` doesn't run, and says why. It's refused while one of them has changes that
+aren't committed, and names it, as on your computer.
+
+**`repository` sends the worktree it makes** before it ends: the agent goes on in it at once. If it can't be sent, the
+command says so and ends with 125. Run it again, or go on: it's sent before the agent's next turn.
+
+**In what these operations say,** the agent's worktrees are at their paths on the machine.
 
 ### bd
 

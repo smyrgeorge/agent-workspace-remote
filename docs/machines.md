@@ -127,6 +127,9 @@ asks again when anything in the machine's entry changes. Until you say yes, noth
   counts for both.
 - **For one project:** trusting `buildbox` in a project says nothing of another's. A project's worktrees share its
   trust.
+- **With the repositories its roles name:** an agent on the machine works in
+  [its role's other repositories](crew-agents.md#its-roles-other-repositories), so their files go there too. The question
+  says so. You aren't asked again when a role names one more.
 - **No shell command trusts a machine,** as an agent could run it.
 
 What you trust is kept in `agent-workspace-remote/trusted.eld`, in your Emacs directory. Delete a machine's line there,

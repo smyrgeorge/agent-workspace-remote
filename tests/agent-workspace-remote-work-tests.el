@@ -129,6 +129,38 @@ doesn't start, and says why; with it back, its work is here before it does."
       (should (eq (agent-workspace-remote-test-crew--prompt ada "sh: cat one; git log -1 --format=%s") 'done))
       (should (string-search "[one there Built ]" (agent-workspace-remote-test-crew--session ada))))))
 
+(ert-deftest agent-workspace-remote-work/lost-in-each-repository ()
+  "The connection lost for good: the work in each repository comes back too.
+Its worktree of one, no longer its issue's, isn't removed before."
+  (agent-workspace-remote-work-tests--with
+    (agent-workspace-remote-test-crew-repositories
+      (let* ((ada (agent-workspace-remote-test-crew--new "ada"))
+             (_ (agent-workspace-remote-test-crew--give ada "build,ui,flow"))
+             (here (lambda (name) (directory-file-name (agent-workspace-repository-worktree ada name)))))
+        ;; None in its own worktree, nor in ui's.
+        (agent-workspace-send
+         ada (format "sh: cd %s; echo done >done; git add done; git commit -qm Built; echo new >new; touch ~/worked; sleep 4321"
+                     (funcall here "flow"))
+         :submit t)
+        (agent-workspace-remote-test-wait
+         (lambda () (equal "yes" (agent-workspace-remote-test-crew--there "[ ! -e worked ] || echo yes"))) "it works")
+        (agent-workspace-remote-test-jobs--network machine "down")
+        (should (eq (agent-workspace-remote-test-crew--in ada 'home) 'home))
+        (should (equal (agent-workspace-remote--work-left ada) "buildbox"))
+        (should (string-search "its last work may still be on buildbox"
+                               (agent-workspace-remote--repository-elsewhere ada (funcall here "flow"))))
+        (agent-workspace-give ada nil)
+        (agent-workspace-remote-work-tests--said ada "keeps its worktree of flow.* its last work may still be on buildbox")
+        ;; Not reached: each is named, though it was tried once.
+        (agent-workspace-remote-bring-back ada)
+        (agent-workspace-remote-work-tests--said
+         ada "flow, the worktree of another repository in .*, didn't come back: buildbox can't be reached over SSH")
+        (agent-workspace-remote-test-jobs--network machine "up")
+        (agent-workspace-remote-bring-back ada)
+        (agent-workspace-remote-test-wait (lambda () (not (agent-workspace-remote--work-left ada))) "its work is back")
+        (should (equal (agent-workspace-remote-test-crew--in-repository ada "flow" "git log -1 --format=%s; cat done new")
+                       "Built\ndone\nnew"))))))
+
 (ert-deftest agent-workspace-remote-work/started-while-it-runs-there ()
   "Started again before the machine stopped the session that was cut off.
 That one is stopped first: what it had done is back, and it does no more."

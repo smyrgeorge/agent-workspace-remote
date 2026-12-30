@@ -55,6 +55,9 @@
 ;; Agent workspace's, loaded with its parts.
 (declare-function agent-workspace-agent-worktree "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-caller "agent-workspace-request")
+(declare-function agent-workspace-place-text "agent-workspace-place" (agent text))
+(declare-function agent-workspace-remote--others "agent-workspace-remote-work")
+(declare-function agent-workspace-repository-worktree "agent-workspace-worktree-repositories")
 (declare-function agent-workspace-session-deny "agent-workspace-session")
 (defvar agent-workspace-command)
 ;; Agent UI's, which Agent workspace needs.
@@ -536,21 +539,39 @@ is denied, rules."
 A user error if it isn't its to make.  PID is the command that carries the
 agent, a text, and FOLDER where it runs.  COMMAND, TEXTS, its arguments
 \(\"=TEXT\" or \"@FILE\"), and INPUT, the file with what it reads or empty, are
-the request's.  The lines: the program, the folder to run it in, and \"bring\"
-if the agent's work has to come back first, else an empty one."
+the request's.  The lines: the program; the folder to run it in; \"bring\" if
+the agent's work has to come back first, or \"worktree\" if its worktree of
+another repository has to, and is sent there after, else an empty one; the
+folder of those worktrees; and that one of them, or empty."
   (let* ((agent (agent-workspace-caller (string-to-number pid)))
          (folder (directory-file-name (or (and agent (agent-workspace-agent-worktree agent)) folder)))
+         (items (mapcar (lambda (text) (cons (if (string-prefix-p "@" text) 'file 'text) (substring text 1))) texts))
          (operation (agent-workspace-remote--crew-check
-                     command
-                     (mapcar (lambda (text) (cons (if (string-prefix-p "@" text) 'file 'text) (substring text 1))) texts)
-                     (and (not (string-empty-p input)) input)
-                     folder (agent-workspace-session-deny agent))))
+                     command items (and (not (string-empty-p input)) input)
+                     folder (agent-workspace-session-deny agent)))
+         (operation (and (equal command "agent-workspace") operation))
+         ;; One of its role's, whether it's there yet or not.
+         (worktree (and agent (equal operation "repository")
+                        (when-let* ((name (car (plist-get (agent-workspace-remote--crew-parse command items) :words))))
+                          (agent-workspace-repository-worktree agent name)))))
     (list (pcase command
             ("agent-workspace" agent-workspace-command)
             ("agent-ui" agent-ui-command)
             (_ command))
           (expand-file-name folder)
-          (if (and (equal command "agent-workspace") (equal operation "finish")) "bring" ""))))
+          (cond ((equal operation "finish") "bring") (worktree "worktree") (t ""))
+          (if agent (agent-workspace-remote--others agent) "")
+          (if worktree (directory-file-name worktree) ""))))
+
+(defun agent-workspace-remote--crew-there (pid files)
+  "Write each of FILES as FILE.there, its folders those of the agent's machine.
+FILES have what a command answered the agent that PID, a text, carries."
+  (let ((agent (or (agent-workspace-caller (string-to-number pid)) (user-error "No agent asked")))
+        (coding-system-for-read 'utf-8-unix)
+        (coding-system-for-write 'utf-8-unix))
+    (dolist (file files)
+      (let ((text (with-temp-buffer (insert-file-contents file) (buffer-string))))
+        (write-region (agent-workspace-place-text agent text) nil (concat file ".there") nil 'silent)))))
 
 (defun agent-workspace-remote--crew-packages ()
   "The commands of the crew whose files an agent on a machine reads too, as lines.

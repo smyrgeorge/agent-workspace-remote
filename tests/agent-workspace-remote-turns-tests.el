@@ -140,7 +140,7 @@ exit \"$status\"
               :coding 'utf-8-unix :stderr (get-buffer-create " *between's errors*")
               :command (append (agent-workspace-remote--turns-command
                                 "A=1" (agent-workspace-remote-turns-tests--file "remote")
-                                "buildbox" "/w" "/p" '_claude/origin ,quiet "\\`sh -c "
+                                "buildbox" "/w" "/p" "/o" '_claude/origin ,quiet "\\`sh -c "
                                 (agent-workspace-remote-turns-tests--file "count") '("ONE"))
                                '("the-agent" "--version" "a b"))))
             (agent-workspace-remote-turns-tests--say
@@ -166,7 +166,7 @@ All else goes through as it came, whatever it is."
     (agent-workspace-remote-turns-tests--synced "send")
     (should (equal (cdr (agent-workspace-remote-turns-tests--lines "runs"))
                    '("background --folder /w --project /p --machine buildbox"
-                     "send --folder /w --project /p --machine buildbox --bring")))
+                     "send --folder /w --project /p --others /o --machine buildbox --bring")))
     (should (= (length (agent-workspace-remote-turns-tests--lines "got")) 2))
     (delete-file (agent-workspace-remote-turns-tests--file "hold-send"))
     (agent-workspace-remote-turns-tests--got "{\"id\":1,\"method\":\"initialize\"}" "no JSON λ"

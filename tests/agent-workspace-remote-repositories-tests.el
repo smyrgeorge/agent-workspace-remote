@@ -34,6 +34,135 @@
 (require 'agent-workspace-remote-test-crew)
 (require 'agent-workspace-remote-test-worktree)
 
+(defun agent-workspace-remote-repositories-tests--answer (agent)
+  "What AGENT's last command said, in its session."
+  (car (last (split-string (agent-workspace-remote-test-crew--session agent) "end-of-prompt"))))
+
+(defun agent-workspace-remote-repositories-tests--worktrees ()
+  "The worktrees on the machine, their folders' names, sorted."
+  (sort (mapcar (lambda (path) (replace-regexp-in-string "-[^-/]*\\'" "" (file-name-nondirectory path)))
+                (split-string (agent-workspace-remote-test-crew--there
+                               "ls -d .cache/agent-workspace-remote/clones/*/worktrees/*") "\n" t))
+        #'string<))
+
+;; ====== IN A CREW ======
+
+(ert-deftest agent-workspace-remote-repositories/in-each ()
+  "An issue with two repositories: what the agent does in each is here after.
+Its instructions, its rules and its prompt name them where they are there.
+`finish' is refused while one has changes that aren't committed, and names it.
+Once they aren't its any more here, those there go, but for one with commits,
+which stays here too."
+  (agent-workspace-remote-test-crew
+    (agent-workspace-remote-test-crew-repositories
+      (let* ((ada (agent-workspace-remote-test-crew--new "ada"))
+             (issue (agent-workspace-remote-test-crew--give ada "build,ui,flow"))
+             (here (lambda (name) (directory-file-name (agent-workspace-repository-worktree ada name))))
+             (there (lambda (name) (agent-workspace-place-text ada (funcall here name)))))
+        (should (memq (agent-workspace-agent-state ada) '(done desk)))
+        (dolist (name '("ui" "flow"))
+          (should (string-prefix-p "/home/builder/.cache/" (funcall there name))))
+        (let ((told (agent-workspace-remote-test-crew--there "cat sessions prompts")))
+          (should-not (string-search "repositories/ada" told))
+          (should (string-search (format "Yours of ui is %s, and of flow %s." (funcall there "ui") (funcall there "flow")) told))
+          (should (string-search (format "Edit(/%s/kept/**)" (funcall there "ui")) told)))
+        ;; A commit, and changes, in each.
+        (agent-workspace-remote-test-crew--script
+         (concat "for dir; do cd \"$dir\" || exit; cat one; echo done >done; git add done; git commit -qm Built;"
+                 " echo there >>one; echo new >new; done"))
+        (should (eq (agent-workspace-remote-test-crew--prompt
+                     ada (format "sh: sh ~/do %s %s" (funcall here "ui") (funcall here "flow")))
+                    'done))
+        (should (string-search "[ui flow ]" (agent-workspace-remote-repositories-tests--answer ada)))
+        (dolist (name '("ui" "flow"))
+          (should (equal (agent-workspace-remote-test-crew--in-repository
+                          ada name "git log -1 --format=%s; cat done one new; git status --short")
+                         (concat "Built\ndone\n" name "\nthere\nnew\n M one\n?? new"))))
+        ;; Changes made here go there.
+        (agent-workspace-remote-test-crew--in-repository ada "flow" "git checkout -q one; rm new; git reset -q --hard main")
+        (should (eq (agent-workspace-remote-test-crew--prompt ada (format "sh: cd %s; ls" (funcall here "flow"))) 'done))
+        (should (string-search "[one ]" (agent-workspace-remote-repositories-tests--answer ada)))
+        ;; Not committed in one.
+        (let ((finish (format "agent-workspace finish %s --outcome done --notes Built" issue)))
+          (agent-workspace-remote-test-crew--prompt ada (concat "sh: " finish))
+          (let ((said (agent-workspace-remote-repositories-tests--answer ada)))
+            (should (string-search "changes not committed" said))
+            (should (string-search (concat "one, new in " (string-replace "/home/builder" "" (funcall there "ui")))
+                                   (string-replace "~" "" (string-replace "/home/builder" "" said)))))
+          (agent-workspace-remote-test-crew--prompt
+           ada (format "sh: (cd %s; git add .; git commit -qm More); %s" (funcall here "ui") finish))
+          (should (string-search ".ok.:true" (agent-workspace-remote-repositories-tests--answer ada))))
+        (should (equal (agent-workspace-remote-test-crew--in-repository ada "ui" "git log -2 --format=%s") "More\nBuilt"))
+        ;; Tidied here, and there with the next sync.
+        ;; As the crew does once it sees that the issue is closed.
+        (agent-workspace-give ada nil)
+        (agent-workspace-remote-test-wait (lambda () (not (file-exists-p (funcall here "flow")))) "flow's tidied")
+        (should (file-exists-p (funcall here "ui")))
+        (should (equal (agent-workspace-remote-repositories-tests--worktrees) '("ada" "flow" "ui")))
+        (should (eq (agent-workspace-remote-test-crew--prompt ada "sh: true") 'done))
+        (should (equal (agent-workspace-remote-repositories-tests--worktrees) '("ada" "ui")))))))
+
+(ert-deftest agent-workspace-remote-repositories/one-more ()
+  "`agent-workspace repository' in a turn: its worktree is there as it answers.
+Where it was said to be as the session started; and its work comes back."
+  (agent-workspace-remote-test-crew
+    (agent-workspace-remote-test-crew-repositories
+      (let* ((ada (agent-workspace-remote-test-crew--new "ada"))
+             (issue (agent-workspace-remote-test-crew--give ada "build"))
+             (here (directory-file-name (agent-workspace-repository-worktree ada "ui"))))
+        (should-not (file-exists-p here))
+        (agent-workspace-remote-test-crew--script
+         (concat "said=$(agent-workspace repository ui) || exit\n"
+                 "dir=$(printf '%s' \"$said\" | sed -n 's/.*\"worktree\": *\"\\([^\"]*\\)\".*/\\1/p')\n"
+                 "[ \"$dir\" = \"$1\" ] || echo \"not $1: $said\"\n"
+                 "cd \"$dir\" && git branch --show-current && cat one && echo done >done && git add done && git commit -qm Built"))
+        (should (eq (agent-workspace-remote-test-crew--prompt ada (format "sh: sh ~/do %s" here)) 'done))
+        (should (string-match-p (format "\\[[a-z]+/%s-lexer ui \\]" (regexp-quote issue))
+                                (agent-workspace-remote-repositories-tests--answer ada)))
+        (should (equal (agent-workspace-remote-test-crew--in-repository ada "ui" "git log -1 --format=%s; cat done") "Built\ndone"))
+        ;; Again: what's there meanwhile stays.  And one that isn't its role's.
+        (agent-workspace-remote-test-crew--script
+         (concat "cd \"$1\" && echo more >more && agent-workspace repository ui >/dev/null && cat more;"
+                 " agent-workspace repository nothing"))
+        (agent-workspace-remote-test-crew--prompt ada (format "sh: sh ~/do %s" here))
+        (should (string-match-p "\\[more .*No role of this project lists a repository nothing"
+                                (agent-workspace-remote-repositories-tests--answer ada)))
+        (should (equal (agent-workspace-remote-test-crew--in-repository ada "ui" "cat more") "more"))))))
+
+(ert-deftest agent-workspace-remote-repositories/one-not-synced ()
+  "One that can't be brought back, or sent: the session names it.
+The turn counts as not synced; the others are back."
+  (agent-workspace-remote-test-crew
+    (agent-workspace-remote-test-crew-repositories
+      (let* ((ada (agent-workspace-remote-test-crew--new "ada"))
+             (_ (agent-workspace-remote-test-crew--give ada "build,ui,flow"))
+             (here (lambda (name) (directory-file-name (agent-workspace-repository-worktree ada name)))))
+        (agent-workspace-send
+         ada (format "sh: for dir in . %s %s; do (cd $dir; echo there >>one); done; touch ~/worked; until [ -e ~/go ]; do sleep 0.1; done"
+                     (funcall here "flow") (funcall here "ui"))
+         :submit t)
+        (agent-workspace-remote-test-wait
+         (lambda () (equal "yes" (agent-workspace-remote-test-crew--there "[ ! -e worked ] || echo yes"))) "it works")
+        ;; The first of the two, so the one after it is seen to as well.
+        (agent-workspace-remote-test-crew--in-repository ada "flow" "echo here >>one")
+        (agent-workspace-remote-test-crew--there "touch go")
+        (should (eq (agent-workspace-remote-test-crew--in ada 'stuck 'done) 'stuck))
+        (let ((session (agent-workspace-remote-test-crew--session ada)))
+          (should (string-search "its work couldn't be brought back from buildbox" session))
+          (should (string-search "flow, the worktree of another repository in " session))
+          (should-not (string-search "ui, the worktree of another repository in " session)))
+        (should (equal (agent-workspace-remote-test-crew--here ada "cat one") "one\nthere"))
+        (should (equal (agent-workspace-remote-test-crew--in-repository ada "ui" "cat one") "ui\nthere"))
+        (should (equal (agent-workspace-remote-test-crew--in-repository ada "flow" "cat one") "flow\nhere"))
+        (should (equal (agent-workspace-remote--work-left ada) "buildbox"))
+        ;; Not sent either: the agent doesn't get the prompt.
+        (should (eq (agent-workspace-remote-test-crew--prompt ada "sh: touch ~/got") 'stuck))
+        (should (equal "" (agent-workspace-remote-test-crew--there "ls got 2>/dev/null; true")))
+        (agent-workspace-remote-test-crew--in-repository ada "flow" "git checkout -q one")
+        (should (eq (agent-workspace-remote-test-crew--prompt ada "sh: true") 'done))
+        (should (equal (agent-workspace-remote-test-crew--in-repository ada "flow" "cat one") "flow\nthere"))
+        (should-not (agent-workspace-remote--work-left ada))))))
+
 ;; ====== THE COMMAND ======
 
 (ert-deftest agent-workspace-remote-repositories/others ()

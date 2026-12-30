@@ -112,7 +112,8 @@ In place of the entry it had."
 
 (defun agent-workspace-remote--trust-text (project machine)
   "What you're asked of MACHINE for PROJECT, its entry shown."
-  (format "Trust the remote machine %s (%s) for %s?%s Jobs and agents send it the project's files and run commands there."
+  (format "Trust the remote machine %s (%s) for %s?%s Jobs and agents send it the project's files, and those of the \
+other repositories that its roles name, and run commands there."
           (plist-get machine :name) (agent-workspace-remote--machine-text machine)
           (file-name-nondirectory (directory-file-name project))
           (if (agent-workspace-remote--trust-before-p project machine)

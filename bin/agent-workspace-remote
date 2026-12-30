@@ -2675,7 +2675,7 @@ answer_request() {  # answer_request ID: run, and its answer taken there, howeve
 }
 
 crew_command() {  # crew_command DIR: the request in DIR run, in this shell's place; or why not, and 125
-  local dir=$1 item at=0 size file files=0 input="" args=() items=() program folder bring
+  local dir=$1 item at=0 size file files=0 input="" args=() items=() program folder first others worktree status
   while IFS= read -r -d '' item; do
     case $item in
       =*) args+=("${item#=}"); items+=("$item"); continue ;;
@@ -2696,21 +2696,66 @@ crew_command() {  # crew_command DIR: the request in DIR run, in this shell's pl
   # ask's folders.
   tmp=$dir
   ask crew "$project" "$$" "$PWD" "$input" "${args[0]}" "${items[@]:1}"
-  { read -r _; read -r program; read -r folder; read -r bring; } <"$asked/reply"
-  if [ -n "$bring" ]; then
-    trap 'kill $!; exit 143' TERM
-    "$self" bring --folder "$folder" --project "$project" >&2 </dev/null &
-    wait $! || {
-      size=$?
-      note "${args[0]} ${args[1]} didn't run: the work on $machine has to come back first, and it didn't"
-      exit "$size"
-    }
-    trap - TERM
-  fi
+  { read -r _; read -r program; read -r folder; read -r first; read -r others; read -r worktree; } <"$asked/reply"
+  case $first in
+    bring)
+      crew_sync "the work on $machine has to come back first, and it didn't" bring --folder "$folder" ${others:+--others "$others"} ;;
+    # It may be put on another branch here, which only the side with the files can do.
+    worktree)
+      [ ! -f "$worktree/.git" ] ||
+        crew_sync "the work of $worktree on $machine has to come back first, and it didn't" bring --other --folder "$worktree" ;;
+  esac
   cd "$folder" || fail "$folder can't be entered"
-  exec <"${input:-/dev/null}"
-  if [ -n "$locale" ]; then LC_ALL=$locale; else unset LC_ALL; fi
-  exec "$program" "${args[@]:1}"
+  if [ "${args[0]}" != agent-workspace ]; then
+    exec <"${input:-/dev/null}"
+    with_locale
+    exec "$program" "${args[@]:1}"
+  fi
+  (with_locale; exec "$program" "${args[@]:1}") <"${input:-/dev/null}" >"$dir/said" 2>"$dir/errors" &
+  crew_wait
+  status=$?
+  # In what it says, the agent's folders are those there.
+  if (ask there "$project" "$$" "$dir/said" "$dir/errors") >/dev/null 2>&1; then
+    mv -f "$dir/said.there" "$dir/said"
+    mv -f "$dir/errors.there" "$dir/errors"
+  fi
+  if [ "$first" = worktree ] && [ -f "$worktree/.git" ]; then
+    # Whatever it said: the agent goes on with that worktree there.
+    crew_run "$self" send --bring --other --machine "$machine" --folder "$worktree" --project "$project" >/dev/null 2>"$dir/sending" || {
+      note "${worktree##*/}, your worktree of another repository, couldn't be sent to $machine. It's tried again before your next turn; or run this again:"
+      [ "$status" -ne 0 ] || status=125
+    }
+    cat "$dir/sending" >&2
+  fi
+  cat "$dir/said"
+  cat "$dir/errors" >&2
+  exit "$status"
+}
+
+with_locale() { if [ -n "$locale" ]; then LC_ALL=$locale; else unset LC_ALL; fi; }  # the user's own
+
+crew_wait() {  # the status of the command that was started last, which is ended with this one
+  local status
+  trap 'kill $!; exit 143' TERM
+  wait $!
+  status=$?
+  trap - TERM
+  return "$status"
+}
+
+crew_run() {  # crew_run COMMAND...: run, and ended with this one
+  "$@" </dev/null &
+  crew_wait
+}
+
+# crew_sync WHY OPERATION ARG...: a sync that has to be done before the command of
+# $args is run. It fails: that one isn't run, for WHY.
+crew_sync() {
+  local status
+  crew_run "$self" "${@:2}" --project "$project" >&2 && return
+  status=$?
+  note "${args[0]} ${args[1]} didn't run: $1"
+  exit "$status"
 }
 
 # ====== THE FILES BROUGHT BACK ======

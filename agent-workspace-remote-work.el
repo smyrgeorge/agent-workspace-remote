@@ -53,11 +53,13 @@
 ;; Agent workspace's, loaded with its parts.
 (declare-function agent-workspace-agent-name "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-agent-project "agent-workspace-core" (agent) t)
+(declare-function agent-workspace-agent-repositories "agent-workspace-worktree-repositories")
 (declare-function agent-workspace-agent-state "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-agent-worktree "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-agents "agent-workspace-core")
 (declare-function agent-workspace-buffer-agent "agent-workspace-core")
 (declare-function agent-workspace-live-p "agent-workspace-core")
+(declare-function agent-workspace-repositories-directory "agent-workspace-worktree-repositories")
 (declare-function agent-workspace-room-post "agent-workspace-room")
 
 ;; ====== IS THERE ANY ======
@@ -70,11 +72,24 @@
         (insert-file-contents file)
         (buffer-substring (point-min) (line-end-position))))))
 
+(defun agent-workspace-remote--others (agent)
+  "The folder of AGENT's worktrees of other repositories, there or not.
+\"/home/me/demo/.agent-shell/repositories/ada\"."
+  (directory-file-name (agent-workspace-repositories-directory (agent-workspace-agent-project agent)
+                                                               (agent-workspace-agent-name agent))))
+
 (defun agent-workspace-remote--work-left (agent)
   "The machine that may have work of AGENT that isn't back here, or nil: none.
+Of its own worktree, or of one of another repository."
+  (seq-some #'agent-workspace-remote--work-left-in
+            (delq nil (cons (agent-workspace-agent-worktree agent)
+                            (mapcar (lambda (repository) (plist-get repository :worktree))
+                                    (agent-workspace-agent-repositories agent))))))
+
+(defun agent-workspace-remote--work-left-in (worktree)
+  "The machine that may have work of WORKTREE that isn't back here, or nil: none.
 Read from what's noted here; no machine is asked."
-  (when-let* ((worktree (agent-workspace-agent-worktree agent))
-              (notes (agent-workspace-remote-turns--notes worktree))
+  (when-let* ((notes (agent-workspace-remote-turns--notes worktree))
               ((file-directory-p notes))
               ;; `next' is `now' for a sync that was cut off between the two.
               (last (seq-find (lambda (name) (file-exists-p (expand-file-name (concat name "whole") notes)))
@@ -92,6 +107,12 @@ Read from what's noted here; no machine is asked."
   "Where work of AGENT may still be, in words, or nil.
 In `agent-workspace-work-elsewhere-functions'."
   (when-let* ((machine (agent-workspace-remote--work-left agent)))
+    (format "its last work may still be on %s" machine)))
+
+(defun agent-workspace-remote--repository-elsewhere (_agent worktree)
+  "Where work of WORKTREE, an agent's of another repository, may be, or nil.
+In `agent-workspace-repository-elsewhere-functions'."
+  (when-let* ((machine (agent-workspace-remote--work-left-in worktree)))
     (format "its last work may still be on %s" machine)))
 
 (defun agent-workspace-remote--ended (agent)
@@ -137,7 +158,7 @@ The one whose buffer this is first."
         (user-error "%s has no work left on a machine" name))))
 
 (defun agent-workspace-remote--work-call (agent operation then)
-  "Run OPERATION, a list, for AGENT's worktree in the background.
+  "Run OPERATION, a list, for AGENT's worktrees in the background.
 Then call THEN with its status and what it said."
   (let ((project (agent-workspace-agent-project agent)))
     (agent-workspace-remote--call
@@ -145,7 +166,8 @@ Then call THEN with its status and what it said."
      (append (list "env" (agent-workspace-remote--flow-server) agent-workspace-remote--program)
              operation
              (list "--folder" (directory-file-name (agent-workspace-agent-worktree agent))
-                   "--project" (directory-file-name project)))
+                   "--project" (directory-file-name project)
+                   "--others" (agent-workspace-remote--others agent)))
      (lambda (status _out err)
        (funcall then status (replace-regexp-in-string "^agent-workspace-remote: " "" (string-trim err)))))))
 
@@ -157,7 +179,7 @@ Then call THEN with its status and what it said."
 
 (defun agent-workspace-remote-bring-back (agent)
   "Bring back AGENT's last work, left on its machine, without starting AGENT.
-Its commits and uncommitted changes, into its worktree here.  Nothing is
+Its commits and uncommitted changes, into its worktrees here.  Nothing is
 overwritten: when both sides changed, it says which files.  In the
 background; how it went is said in the Activity panel."
   (interactive (list (agent-workspace-remote--read-left "Bring back the work of: ")))
@@ -175,7 +197,7 @@ background; how it went is said in the Activity panel."
   "Give up AGENT's last work, left on its machine, once you confirm it.
 The files here are the ones that count from now on, and AGENT starts on
 them.  The machine needn't be reached.  Until AGENT is sent there again, what
-it did is still in its worktree there."
+it did is still in its worktrees there."
   (interactive (list (agent-workspace-remote--read-left "Give up the work of: ")))
   (let ((machine (agent-workspace-remote--left-there agent))
         (name (agent-workspace-agent-name agent)))

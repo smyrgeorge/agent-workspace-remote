@@ -147,6 +147,7 @@ doesn't start.  Trusted, it starts there."
                     (should (= (length questions) 1))
                     (should (string-search "Trust the remote machine buildbox" (plist-get (car questions) :text)))
                     (should (string-search "agents" (plist-get (car questions) :text)))
+                    (should (string-search "other repositories that its roles name" (plist-get (car questions) :text)))
                     (plist-get (car questions) :id))))
         (let ((question (asked 2)))
           (should (equal (mapcar #'agent-workspace-agent-state (list ada bob)) '(waking waking)))
@@ -193,46 +194,38 @@ whose program isn't there gets a session."
 
 (ert-deftest agent-workspace-remote-agents/finish ()
   "`finish' there moves the issue here, sent by that agent, its work back first."
-  (let ((bd (expand-file-name "tests/stand-in-bd.pl"
-                              (file-name-directory (file-truename (locate-library "agent-workspace"))))))
-    (skip-unless (and (executable-find "perl") (file-exists-p bd)))
-    (agent-workspace-remote-test-crew
-      (let* ((bin (make-temp-file "bin" t))
-             (process-environment (cons (concat "PATH=" bin path-separator (getenv "PATH")) process-environment))
-             (exec-path (cons bin exec-path))
-             (issue nil)
-             (ada nil)
-             (callers nil)
-             (caller (symbol-function 'agent-workspace-caller)))
-        (write-region (format "#!/bin/sh\nexec perl %s \"$@\"\n" (shell-quote-argument bd)) nil
-                      (expand-file-name "bd" bin) nil 'silent)
-        (set-file-modes (expand-file-name "bd" bin) #o755)
-        (make-directory (expand-file-name ".beads" project))
-        (write-region ".beads/\n" nil (expand-file-name ".git/info/exclude" project) t 'silent)
-        (cl-flet ((issue ()
-                    (car (json-parse-string (agent-workspace-remote-test-machine-call "bd" "show" issue "--json")
-                                            :object-type 'plist :array-type 'list))))
-          (setq issue (plist-get (json-parse-string
-                                  (agent-workspace-remote-test-machine-call
-                                   "bd" "create" "--title" "The lexer" "--labels" "build" "--json")
-                                  :object-type 'plist)
-                                 :id)
-                ada (agent-workspace-remote-test-crew--new "ada"))
-          (agent-workspace-remote-test-machine-call "bd" "update" issue "--status" "in_progress" "--assignee" "ada")
-          (setf (agent-workspace-agent-issue ada) issue)
-          (cl-letf (((symbol-function 'agent-workspace-caller)
-                     (lambda (pid) (car (push (funcall caller pid) callers)))))
-            (should (memq (agent-workspace-remote-test-crew--prompt
-                           ada (concat "sh: echo done >done; git add done; git commit -qm Built; agent-workspace finish " issue
-                                       " --outcome done --notes 'Built, on the machine.'"))
-                          '(done desk))))
-          (should (string-search ".ok.:true"
-                                 (car (last (split-string (agent-workspace-remote-test-crew--session ada) "end-of-prompt")))))
-          (should (equal (agent-workspace-remote-test-crew--here ada "cat done") "done"))
-          (should (equal (plist-get (issue) :status) "closed"))
-          (should (equal (plist-get (issue) :close_reason) "Built, on the machine."))
-          (should (equal (delete-dups (delq nil callers)) (list ada)))
-          (should (file-exists-p (expand-file-name ".beads/stand-in.json" project))))))))
+  (agent-workspace-remote-test-crew
+    (let* ((bin (agent-workspace-remote-test-crew--stand-in-bd project))
+           (process-environment (cons (concat "PATH=" bin path-separator (getenv "PATH")) process-environment))
+           (exec-path (cons bin exec-path))
+           (issue nil)
+           (ada nil)
+           (callers nil)
+           (caller (symbol-function 'agent-workspace-caller)))
+      (cl-flet ((issue ()
+                  (car (json-parse-string (agent-workspace-remote-test-machine-call "bd" "show" issue "--json")
+                                          :object-type 'plist :array-type 'list))))
+        (setq issue (plist-get (json-parse-string
+                                (agent-workspace-remote-test-machine-call
+                                 "bd" "create" "--title" "The lexer" "--labels" "build" "--json")
+                                :object-type 'plist)
+                               :id)
+              ada (agent-workspace-remote-test-crew--new "ada"))
+        (agent-workspace-remote-test-machine-call "bd" "update" issue "--status" "in_progress" "--assignee" "ada")
+        (setf (agent-workspace-agent-issue ada) issue)
+        (cl-letf (((symbol-function 'agent-workspace-caller)
+                   (lambda (pid) (car (push (funcall caller pid) callers)))))
+          (should (memq (agent-workspace-remote-test-crew--prompt
+                         ada (concat "sh: echo done >done; git add done; git commit -qm Built; agent-workspace finish " issue
+                                     " --outcome done --notes 'Built, on the machine.'"))
+                        '(done desk))))
+        (should (string-search ".ok.:true"
+                               (car (last (split-string (agent-workspace-remote-test-crew--session ada) "end-of-prompt")))))
+        (should (equal (agent-workspace-remote-test-crew--here ada "cat done") "done"))
+        (should (equal (plist-get (issue) :status) "closed"))
+        (should (equal (plist-get (issue) :close_reason) "Built, on the machine."))
+        (should (equal (delete-dups (delq nil callers)) (list ada)))
+        (should (file-exists-p (expand-file-name ".beads/stand-in.json" project)))))))
 
 ;; ====== ON NO MACHINE ======
 

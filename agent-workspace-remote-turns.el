@@ -33,12 +33,14 @@
 ;;   sh -c 'trap "" PIPE; exec "$@" 6<&0 7>&2 </dev/null' sh
 ;;      EMACS -Q --batch -l agent-workspace-remote-turns.el
 ;;      -f agent-workspace-remote-turns --
-;;      PROGRAM MACHINE FOLDER PROJECT TURN-END QUIET REGEXP COUNT ENV...
+;;      PROGRAM MACHINE FOLDER PROJECT OTHERS TURN-END QUIET REGEXP COUNT ENV...
 ;;      -- COMMAND ARG...
 ;;
 ;; PROGRAM is bin/agent-workspace-remote, which runs COMMAND on MACHINE in
 ;; FOLDER's worktree there (its `agent'), syncs it (`send', `bring') and lists
-;; what runs there (`background').  TURN-END, QUIET, REGEXP and COUNT: see
+;; what runs there (`background').  OTHERS is the folder with the agent's
+;; worktrees of other repositories: each that's there by then is synced with
+;; FOLDER, and one that fails fails them all.  TURN-END, QUIET, REGEXP and COUNT: see
 ;; `agent-workspace-remote-turns--end-key', `agent-workspace-remote-turns--quiet',
 ;; `agent-workspace-remote-turns--regexp' and
 ;; `agent-workspace-remote-turns--file'.  ENV: the variables COMMAND gets.
@@ -94,6 +96,10 @@
 
 (defvar agent-workspace-remote-turns--folder nil
   "The agent's worktree here.")
+
+(defvar agent-workspace-remote-turns--others nil
+  "The folder of the agent's worktrees of other repositories.
+It may not be there, or have none yet.")
 
 (defvar agent-workspace-remote-turns--end-key nil
   "What a usage update's _meta has at a turn's end, a symbol, or nil: nothing.
@@ -326,9 +332,17 @@ In its git folder, ending in a slash; nil if FOLDER is no worktree's top."
 
 (defun agent-workspace-remote-turns--there-now ()
   "The machine has the files from now on, newer ones: noted, as a sync does.
+Those of each worktree that was sent."
+  (mapc #'agent-workspace-remote-turns--there-now-in
+        (cons agent-workspace-remote-turns--folder
+              (when (and agent-workspace-remote-turns--others (file-directory-p agent-workspace-remote-turns--others))
+                (directory-files agent-workspace-remote-turns--others t directory-files-no-dot-files-regexp)))))
+
+(defun agent-workspace-remote-turns--there-now-in (folder)
+  "The machine has the files of FOLDER, a worktree, from now on, if it was sent.
 See note_sync in bin/agent-workspace-remote."
   (condition-case why
-      (when-let* ((notes (agent-workspace-remote-turns--notes agent-workspace-remote-turns--folder))
+      (when-let* ((notes (agent-workspace-remote-turns--notes folder))
                   (owner (expand-file-name "now/owner" notes))
                   ((file-exists-p owner)))
         (let ((part (concat owner ".part")))
@@ -661,13 +675,14 @@ That of the commands it left running too.  With its status."
 For an Emacs without a window, its arguments as the top of this file has
 them."
   (pcase-let* ((args (if (equal (car command-line-args-left) "--") (cdr command-line-args-left) command-line-args-left))
-               (`(,program ,machine ,folder ,project ,end-key ,quiet ,regexp ,count . ,rest) args)
+               (`(,program ,machine ,folder ,project ,others ,end-key ,quiet ,regexp ,count . ,rest) args)
                (variables (seq-take-while (lambda (arg) (not (equal arg "--"))) rest))
                (command (nthcdr (1+ (length variables)) rest))
                (where (list "--folder" folder "--project" project)))
     (setq command-line-args-left nil
           agent-workspace-remote-turns--machine machine
           agent-workspace-remote-turns--folder folder
+          agent-workspace-remote-turns--others others
           agent-workspace-remote-turns--end-key (unless (string-empty-p end-key) (intern (concat ":" end-key)))
           agent-workspace-remote-turns--quiet (string-to-number quiet)
           agent-workspace-remote-turns--regexp regexp
@@ -676,7 +691,8 @@ them."
           (lambda (operation)
             (append (list program operation) where
                     (pcase operation
-                      ("send" (list "--machine" machine "--bring"))
+                      ("send" (list "--others" others "--machine" machine "--bring"))
+                      ("bring" (list "--others" others))
                       ("background" (list "--machine" machine)))))
           agent-workspace-remote-turns--agent
           (make-process

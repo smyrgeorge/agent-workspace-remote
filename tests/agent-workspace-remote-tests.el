@@ -14,6 +14,7 @@
 (defvar agent-workspace-agent-runs-on-function)
 (defvar agent-workspace-runs-on-function)
 (defvar agent-workspace-work-elsewhere-functions)
+(defvar agent-workspace-repository-elsewhere-functions)
 
 (ert-deftest agent-workspace-remote/loads-with-agent-workspace ()
   "The package loads, and Agent workspace with it: it's built on it."
@@ -49,9 +50,12 @@ the agents."
     (dolist (place '(nil agent-workspace-remote--agent-place ignore))
       (let ((agent-workspace-runs-on-function nil)
             (agent-workspace-agent-runs-on-function place)
-            (agent-workspace-work-elsewhere-functions nil))
+            (agent-workspace-work-elsewhere-functions nil)
+            (agent-workspace-repository-elsewhere-functions nil))
         (load (expand-file-name "agent-workspace-remote.el" agent-workspace-remote-test-root) nil t t)
-        (should (equal agent-workspace-work-elsewhere-functions '(agent-workspace-remote--work-elsewhere)))))))
+        (should (equal agent-workspace-work-elsewhere-functions '(agent-workspace-remote--work-elsewhere)))
+        (should (equal agent-workspace-repository-elsewhere-functions
+                       '(agent-workspace-remote--repository-elsewhere)))))))
 
 (ert-deftest agent-workspace-remote/unloaded ()
   "Unloaded, no flow's command nor agent is run by it; by another package still."
@@ -59,9 +63,11 @@ the agents."
     (dolist (case '((agent-workspace-remote--flow-command agent-workspace-remote--agent-place nil) (ignore ignore ignore)))
       (let ((agent-workspace-runs-on-function (car case))
             (agent-workspace-agent-runs-on-function (cadr case))
-            (agent-workspace-work-elsewhere-functions '(agent-workspace-remote--work-elsewhere ignore)))
+            (agent-workspace-work-elsewhere-functions '(agent-workspace-remote--work-elsewhere ignore))
+            (agent-workspace-repository-elsewhere-functions '(agent-workspace-remote--repository-elsewhere ignore)))
         (should-not (agent-workspace-remote-unload-function))
         (should (equal agent-workspace-work-elsewhere-functions '(ignore)))
+        (should (equal agent-workspace-repository-elsewhere-functions '(ignore)))
         (should (equal (list agent-workspace-runs-on-function agent-workspace-agent-runs-on-function)
                        (make-list 2 (nth 2 case))))))))
 

@@ -39,7 +39,8 @@ A crew's flow runs a merge's suite, or a step's command, on a machine with `runs
 
 An agent whose role has `runs-on: heavy` works on a machine. Its worktree goes there before each of its turns, and its
 work is back here once the turn is over. A command that it leaves running there keeps it waiting, as here, and its work
-comes back once it's over ([A crew's agents on another machine](docs/crew-agents.md)).
+comes back once it's over ([A crew's agents on another machine](docs/crew-agents.md)). So do its worktrees of its role's
+[other repositories](docs/crew-agents.md#its-roles-other-repositories).
 
 Work that a lost connection left on the machine comes back before the agent starts again, or you bring it back or give it
 up yourself ([If the connection is lost](docs/crew-agents.md#if-the-connection-is-lost)).
@@ -50,8 +51,6 @@ your computer, if they're what an agent may ask for ([The crew's commands on ano
 
 A worktree goes to a machine with its branch, its commits and its uncommitted changes, in a clone there where git works,
 and what changed there comes back the same way ([An agent's worktree on another machine](docs/worktree.md)).
-
-**Planned:** the other repositories of an agent's role.
 
 ## Requirements
 

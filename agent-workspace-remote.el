@@ -42,7 +42,8 @@
 ;; Loading this file adds that pane, a bar on the stage: nothing is read, nor
 ;; connected to, before you open it.  It sets `agent-workspace-runs-on-function'
 ;; for the flows, and `agent-workspace-agent-runs-on-function' for the agents,
-;; unless they're set, and adds to `agent-workspace-work-elsewhere-functions'.
+;; unless they're set, and adds to `agent-workspace-work-elsewhere-functions'
+;; and `agent-workspace-repository-elsewhere-functions'.
 ;; The rest is loaded as it's first used:
 ;;
 ;;   agent-workspace-remote-machines.el  the machines a project lists
@@ -73,6 +74,7 @@
 (autoload 'agent-workspace-remote--flow-command "agent-workspace-remote-flows")
 (autoload 'agent-workspace-remote--agent-place "agent-workspace-remote-agents")
 (autoload 'agent-workspace-remote--work-elsewhere "agent-workspace-remote-work")
+(autoload 'agent-workspace-remote--repository-elsewhere "agent-workspace-remote-work")
 (autoload 'agent-workspace-remote-bring-back "agent-workspace-remote-work" nil t)
 (autoload 'agent-workspace-remote-give-up "agent-workspace-remote-work" nil t)
 
@@ -90,7 +92,8 @@ as an Emacs before this one may have left some there.
     (setq agent-workspace-runs-on-function #'agent-workspace-remote--flow-command))
   (unless (bound-and-true-p agent-workspace-agent-runs-on-function)
     (setq agent-workspace-agent-runs-on-function #'agent-workspace-remote--agent-place))
-  (add-hook 'agent-workspace-work-elsewhere-functions #'agent-workspace-remote--work-elsewhere))
+  (add-hook 'agent-workspace-work-elsewhere-functions #'agent-workspace-remote--work-elsewhere)
+  (add-hook 'agent-workspace-repository-elsewhere-functions #'agent-workspace-remote--repository-elsewhere))
 
 (agent-workspace-remote--connect)
 
@@ -137,6 +140,7 @@ A flow's commands and agents aren't run by it any more.  nil: the rest of
 the unloading as usual."
   (agent-workspace-pane-remove 'machines)
   (remove-hook 'agent-workspace-work-elsewhere-functions #'agent-workspace-remote--work-elsewhere)
+  (remove-hook 'agent-workspace-repository-elsewhere-functions #'agent-workspace-remote--repository-elsewhere)
   (when (eq agent-workspace-runs-on-function #'agent-workspace-remote--flow-command)
     (setq agent-workspace-runs-on-function nil))
   (when (eq agent-workspace-agent-runs-on-function #'agent-workspace-remote--agent-place)

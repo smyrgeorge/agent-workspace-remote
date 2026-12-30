@@ -33,6 +33,11 @@
 ;; Its program is then run by an Emacs without a window, which syncs its files
 ;; around each of its turns (agent-workspace-remote-turns.el).
 ;;
+;; Its worktrees of its role's other repositories go along each time, those in
+;; `agent-workspace-repositories-directory' by then.  Where each will be there
+;; is known as its session starts, before it's made: its session's folders and
+;; rules are said once.
+;;
 ;; None of your keys goes there: the agent has what you signed in with on the
 ;; machine itself.
 
@@ -57,6 +62,8 @@
 (declare-function agent-workspace-agent-state "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-agents "agent-workspace-core")
 (declare-function agent-workspace-kind-command-regexp "agent-workspace-background")
+(declare-function agent-workspace-repositories-directory "agent-workspace-worktree-repositories")
+(declare-function agent-workspace-role "agent-workspace-core")
 (declare-function agent-workspace-role-kind "agent-workspace-core")
 (declare-function agent-workspace-roles "agent-workspace-roles")
 (declare-function agent-workspace-session-deny "agent-workspace-session")
@@ -79,11 +86,17 @@ back first.  Return a function that stops this."
     (let ((process
            (agent-workspace-remote--call
             project
-            (list "env" server
-                  ;; Whose place it is there, for who finds the machine full.
-                  (concat "AGENT_WORKSPACE_AGENT=" (agent-workspace-agent-name agent))
-                  agent-workspace-remote--program "send" "--agent" "--bring" "--on" label
-                  "--folder" (directory-file-name worktree) "--project" (directory-file-name project))
+            (cl-list*
+             "env" server
+             ;; Whose place it is there, for who finds the machine full.
+             (concat "AGENT_WORKSPACE_AGENT=" (agent-workspace-agent-name agent))
+             agent-workspace-remote--program "send" "--agent" "--bring" "--on" label
+             "--folder" (directory-file-name worktree) "--project" (directory-file-name project)
+             "--others" (agent-workspace-remote--others agent)
+             (mapcan (lambda (repository)
+                       (list "--repository"
+                             (directory-file-name (expand-file-name (plist-get repository :path) project))))
+                     (plist-get (agent-workspace-role agent) :repositories)))
             (lambda (status out err)
               (funcall answer
                        (if (eql status 0)
@@ -105,16 +118,20 @@ back first.  Return a function that stops this."
 (defun agent-workspace-remote--agent-carried (agent worktree server out)
   "AGENT's place, once its WORKTREE was sent, SERVER this Emacs's.
 OUT is what `send --agent' said: the machine, and each folder there, the
-worktree's first.  A string, why not, if it isn't that."
+worktree's first, and where each of its worktrees of other repositories is
+or will be.  A string, why not, if it isn't that."
   (let ((machine (and (string-match "^machine \\(.+\\)$" out) (match-string 1 out)))
         (folders (cl-loop for line in (split-string out "\n" t)
                           for (what here there) = (split-string line "\t")
-                          when (and (equal what "folder") there) collect (cons here there))))
+                          when (and (equal what "folder") there) collect (cons here there)
+                          when (and (equal what "repository") there)
+                          collect (cons (expand-file-name here (agent-workspace-remote--others agent)) there))))
     (if (not (and machine folders))
         (format "what its files' sending said can't be read: %s" (string-trim out))
       (let ((left (agent-workspace-remote--commands-file)))
         (list :command (agent-workspace-remote--turns-command
                         server agent-workspace-remote--program machine worktree (agent-workspace-agent-project agent)
+                        (agent-workspace-remote--others agent)
                         (agent-workspace-remote--turn-end-key (agent-workspace-agent-kind agent))
                         ;; Back before Agent workspace says that the turn is over.
                         (/ agent-workspace-quiet-turn 2.0)
@@ -168,11 +185,13 @@ nil while that isn't known."
                      (eq (agent-workspace-agent-state agent) 'waiting))
            sum count))
 
-(defun agent-workspace-remote--turns-command (server program machine worktree project end-key quiet regexp left variables)
+(defun agent-workspace-remote--turns-command
+    (server program machine worktree project others end-key quiet regexp left variables)
   "The command that carries an agent, its files synced around its turns.
 A list, the agent's own command to be added at its end.  PROGRAM runs it
 on MACHINE in WORKTREE, of PROJECT, asking the Emacs of SERVER
-\(\"EMACS_SOCKET_NAME=FILE\").  END-KEY, QUIET, REGEXP, LEFT, the file with
+\(\"EMACS_SOCKET_NAME=FILE\").  OTHERS: the folder of its worktrees of other
+repositories.  END-KEY, QUIET, REGEXP, LEFT, the file with
 how many commands it left running, and VARIABLES: see
 agent-workspace-remote-turns.el."
   ;; Without the trap, an agent that ends as it's written to would end this
@@ -182,7 +201,7 @@ agent-workspace-remote-turns.el."
                 "--eval" "(setq native-comp-jit-compilation nil load-prefer-newer t)"
                 "-l" (locate-library "agent-workspace-remote-turns")
                 "-f" "agent-workspace-remote-turns" "--"
-                program machine (directory-file-name worktree) (directory-file-name project)
+                program machine (directory-file-name worktree) (directory-file-name project) others
                 (if end-key (symbol-name end-key) "") (number-to-string quiet)
                 regexp left)
           variables (list "--")))

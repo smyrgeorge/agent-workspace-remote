@@ -34,7 +34,8 @@ set before the package is loaded is kept.
   jobs is trusting it for agents. The agent waits for your answer.
 - **It never runs here instead.** No machine with the label, none reached, all full, or one that you refused: the agent
   is stuck, and says why. Wake it to try again.
-- **What it has of yours:** its worktree, the project's main branch and the crew's skills. Of your environment, only the
+- **What it has of yours:** its worktree, the project's main branch, the same of its role's
+  [other repositories](#its-roles-other-repositories) and the crew's skills. Of your environment, only the
   names it goes by in the crew and, for OpenCode, what its role is denied. `agent-workspace`, `bd` and `agent-ui` there
   run on your computer, if they're [what an agent may ask for](crew-commands.md).
 - **Not signed in there,** it says so in its session, and on which machine.
@@ -50,6 +51,28 @@ One side has the files at a time ([An agent's worktree](worktree.md)):
 - **During a turn,** don't change its worktree here: its work can't come back over your change. A prompt steered into
   the turn syncs nothing.
 - **At [`finish`](crew-commands.md)** its work comes back first, so whoever has the issue next finds it.
+
+## Its role's other repositories
+
+A role can name
+[other repositories](https://github.com/smyrgeorge/agent-workspace/blob/main/docs/roles.md#other-repositories) that its
+work changes. The agent's worktree of each goes to the machine and comes back with its own: before and after a
+turn, at `finish`, and after a lost connection. Each is in a clone of its repository there, with that one's main branch.
+
+- **Its paths are the ones there:** `{worktree:NAME}` in the role's instructions, `tools` and `deny`, and each worktree
+  that a message names. That's known as the session starts, of those it doesn't have yet too.
+- **[`agent-workspace repository NAME`](crew-commands.md)** gives it one more in the middle of a turn: it's on the
+  machine, at the path of the answer, once the command has ended.
+- **One that can't be synced is named,** and why. The others are synced all the same. But the turn counts as not synced:
+  the agent doesn't get the prompt, or the turn ends with that error ([When a sync fails](#when-a-sync-fails)).
+- **What git ignores there isn't sent,** a folder of dependencies for example. The project's
+  [`send`](run.md#the-files-it-sends) names files of the project alone.
+- **Once its worktree of one is gone here,** its issue over, the one on the machine goes before the agent's next turn.
+  One with work that isn't back is kept, on both sides, and said.
+- **The repository's main checkout isn't on the machine,** nor is any other that the role's file names by its path.
+
+Trusting a machine for the project lets it have these repositories too ([Trusting a
+machine](machines.md#trusting-a-machine)).
 
 ## Commands it leaves running
 
@@ -99,13 +122,14 @@ computer slept or was switched off during a turn: which side has the files is no
 
 Until that work is back:
 
-- **The agent's next session brings it back first,** its commits and its uncommitted changes, and then starts, on them.
+- **The agent's next session brings it back first,** its commits and its uncommitted changes in each
+  repository, and then starts, on them.
   It's a new session: the conversation isn't gone on with. One that still ran on the machine is stopped before.
 - **With the machine still away, it doesn't start.** It's stuck, and says so. Wake it once the machine is reached again.
 - **When both sides changed, it doesn't start either.** It names the files that changed here, and the folder on the
   machine with the other version. Nothing is overwritten. Undo or stash what changed here, and wake it.
-- **Its worktree here stays as it is:** on its branch, though its issue was given back, and no other agent takes that
-  branch.
+- **Its worktrees here stay as they are:** each on its branch, though its issue was given back, and no other agent takes
+  that branch.
 - **Forgetting the agent asks first,** and says that its last work may still be on the machine.
 
 Without starting it:
@@ -124,4 +148,3 @@ Work that you gave up stays in the agent's worktree on the machine until files a
   there, only its branch.
 - **A heavy command that it runs itself** takes no job's place on the machine, and waits for none
   ([`max_jobs`](machines.md#how-many-jobs-at-once)).
-- **Its role's other repositories** aren't sent.

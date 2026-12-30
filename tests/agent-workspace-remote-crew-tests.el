@@ -10,6 +10,7 @@
 (require 'agent-workspace-remote-test-helper)
 (require 'agent-workspace-parts)
 (require 'agent-workspace-remote-crew)
+(require 'agent-workspace-remote-work)
 
 (defun agent-workspace-remote-crew-tests--items (args)
   "ARGS as items: a text, or (file . FILE)."
@@ -277,20 +278,21 @@ Read as a list, one that begins with false looks like an object."
 Its worktree is where the command runs, and its session's rules hold."
   (agent-workspace-remote-crew-tests--in-worktree folder
     (let* ((own (expand-file-name "docs" folder))
-           (ada (agent-workspace--make-agent :name "ada" :worktree (file-name-as-directory own))))
+           (ada (agent-workspace--make-agent :name "ada" :project folder :worktree (file-name-as-directory own)))
+           (others (expand-file-name ".agent-shell/repositories/ada" folder)))
       (cl-letf (((symbol-function 'agent-workspace-caller) (lambda (pid) (and (= pid 12) ada)))
                 ((symbol-function 'agent-workspace-session-deny)
                  (lambda (agent) (if agent '("Bash(bd list:*)") '("Bash(bd show:*)")))))
-        (should (equal (agent-workspace-remote--crew-request "12" folder "" "bd" '("=show" "=a-1")) (list "bd" own "")))
+        (should (equal (agent-workspace-remote--crew-request "12" folder "" "bd" '("=show" "=a-1")) (list "bd" own "" others "")))
         (should-error (agent-workspace-remote--crew-request "12" folder "" "bd" '("=list")) :type 'user-error)
         ;; Nobody's.
-        (should (equal (agent-workspace-remote--crew-request "13" folder "" "bd" '("=list")) (list "bd" folder "")))
+        (should (equal (agent-workspace-remote--crew-request "13" folder "" "bd" '("=list")) (list "bd" folder "" "" "")))
         (should-error (agent-workspace-remote--crew-request "13" folder "" "bd" '("=show" "=a-1")) :type 'user-error)
         (should (equal (agent-workspace-remote--crew-request
                         "12" folder "" "agent-workspace" '("=finish" "=--outcome=done" "=--notes-file" "@/tmp/notes"))
-                       (list agent-workspace-command own "bring")))
+                       (list agent-workspace-command own "bring" others "")))
         (should (equal (agent-workspace-remote--crew-request "12" folder "" "agent-ui" '("=list"))
-                       (list agent-ui-command own "")))))))
+                       (list agent-ui-command own "" others "")))))))
 
 (ert-deftest agent-workspace-remote-crew/packages ()
   "Where the skills and the docs are that an agent is told to read."

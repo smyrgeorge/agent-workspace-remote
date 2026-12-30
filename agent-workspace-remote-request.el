@@ -55,7 +55,12 @@
 ;;   crew PROJECT-DIR PID FOLDER INPUT COMMAND [ARG...]
 ;;        What to run for an agent on a machine that asks for COMMAND, if it
 ;;        may (agent-workspace-remote-crew.el): the program, the folder to
-;;        run it in, and "bring", or an empty line.
+;;        run it in, what's synced for it, "bring", "worktree" or an empty
+;;        line, the folder of the agent's worktrees of other repositories,
+;;        and the one of them that "worktree" is about, or an empty line.
+;;   there PROJECT-DIR PID FILE...
+;;        Each FILE, what such a command said, as FILE.there: the agent's
+;;        folders in it are those on its machine.
 ;;   packages PROJECT-DIR
 ;;        Whose files such an agent reads there too, a line each: a name and
 ;;        its folder here.
@@ -288,6 +293,10 @@ you've answered a question."
           (pcase-let ((`(,folder ,input ,command . ,texts) tried))
             (apply #'agent-workspace-remote--write dir "reply" "ok"
                    (agent-workspace-remote--crew-request label folder input command texts)))
+          t)
+         ("there"
+          (agent-workspace-remote--crew-there label tried)
+          (agent-workspace-remote--write dir "reply" "ok")
           t)
          ("packages"
           (apply #'agent-workspace-remote--write dir "reply" "ok" (agent-workspace-remote--crew-packages))
