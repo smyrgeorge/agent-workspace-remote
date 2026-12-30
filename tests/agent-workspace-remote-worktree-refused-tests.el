@@ -218,6 +218,38 @@ Changed there again, and deleted there, too."
       (should (equal "secret" (agent-workspace-remote-worktree-refused-tests--text dir ".env")))
       (agent-workspace-remote-test-worktree--send machine dir))))
 
+(ert-deftest agent-workspace-remote-worktree-refused/left-there-and-staged ()
+  "What wasn't brought back stays there through a send, though git has it there.
+Staged, tracked, or in place of a folder.  Not one changed here since."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-worktree--new "a" "a\n" "b" "b\n" "folder/x" "x\n" ".gitignore" "/.env\n"))
+         (folder (agent-workspace-remote-test-worktree--send machine dir))
+         (left "echo $(cat .env) $(readlink out) $(readlink a) $(readlink b) $(readlink folder)"))
+    (cl-flet ((there (script) (agent-workspace-remote-test-worktree--there machine folder script)))
+      (agent-workspace-remote-test-run--write dir ".env" "secret")
+      (there (concat "echo theirs >.env; git add -f .env; ln -s /etc/passwd out; git add out;"
+                     " ln -sf /etc/hosts a; ln -sf /etc/group b; rm -r folder; ln -s /etc folder; echo new >new; git add new"))
+      (agent-workspace-remote-test-worktree--bring machine dir "not brought back, folder: a link that leads out")
+      ;; What's staged there and no more here goes all the same.
+      (agent-workspace-remote-test-run--git dir "rm" "--quiet" "--force" "new")
+      (agent-workspace-remote-test-run--write dir "mine" "mine\n")
+      (agent-workspace-remote-test-worktree--send machine dir)
+      (should (equal "theirs /etc/passwd /etc/hosts /etc/group /etc" (there left)))
+      (should (equal "mine" (there "cat mine; ls new 2>/dev/null; :")))
+      ;; A commit here of what's staged changes no file: it all stays.
+      (agent-workspace-remote-test-run--git dir "commit" "--quiet" "-m" "Staged")
+      (agent-workspace-remote-test-worktree--send machine dir)
+      (should (equal "theirs /etc/passwd /etc/hosts /etc/group /etc" (there left)))
+      (agent-workspace-remote-test-run--write dir "b" "changed here\n")
+      (agent-workspace-remote-test-run--git dir "commit" "--quiet" "-m" "Changed" "b")
+      (agent-workspace-remote-test-worktree--send machine dir)
+      (should (equal "theirs /etc/passwd /etc/hosts /etc" (there left)))
+      (should (equal "changed here" (there "cat b")))
+      (there "echo more >>mine")
+      (agent-workspace-remote-test-worktree--bring machine dir)
+      (should (equal "mine\nmore\n" (agent-workspace-remote-worktree-refused-tests--text dir "mine")))
+      (should (equal "secret" (agent-workspace-remote-worktree-refused-tests--text dir ".env"))))))
+
 ;; ====== A WRONG USE ======
 
 (ert-deftest agent-workspace-remote-worktree-refused/a-wrong-use ()

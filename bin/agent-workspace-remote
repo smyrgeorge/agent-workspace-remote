@@ -2512,16 +2512,32 @@ receive() {
   : >>"$keep/sent" && comm -23 "$keep/sent" "$keep/new" >"$keep/old" && cd "$files" || cant "~/$copy"
 }
 go() { while IFS= read -r file; do gone "$file" || say "$file can't be deleted there"; done; }
-commit() {
+# As `git reset --hard', but for the files in $keep/spared: it deletes one that's
+# staged and not in the commit, and writes over one that is.
+reset_but_spared() {
+  mkdir -p "$work" || cant "~/$copy"
+  names "$work/staged" g diff-index -z --cached --name-only --no-renames --diff-filter=A --ignore-submodules=all "$head_here"
+  comm -23 "$work/staged" "$keep/spared" >"$work/unstaged"
+  go <"$work/unstaged"
+  g reset -q "$head_here" >/dev/null || cant "git reset"
+  git_dir=$(g rev-parse --absolute-git-dir) && cp -p "$git_dir/index" "$work/index" || cant "~/$copy"
+  (
+    GIT_INDEX_FILE=$work/index; export GIT_INDEX_FILE
+    tr '\n' '\0' <"$keep/spared" | g update-index --force-remove -z --stdin && g checkout-index -q -f -a
+  ) || cant "git checkout-index"
+}
+commit() {  # reads the names to spare, sorted: none if nothing was left there
+  cat >"$keep/spared" || cant "~/$copy"
   go <"$keep/old"
   mv -f "$keep/new" "$keep/sent" && rm -f "$keep/old" || cant "~/$copy"
   # On no branch until it's all there: the branch it was on stays as it is.
-  g update-ref --no-deref HEAD "$head_here" && g reset -q --hard "$head_here" || cant "git reset"
+  g update-ref --no-deref HEAD "$head_here" || cant "git update-ref"
+  if [ -s "$keep/spared" ]; then reset_but_spared; else g reset -q --hard "$head_here" || cant "git reset"; fi
   if [ -n "$branch_here" ]; then
     c update-ref -m "agent-workspace-remote: sent" "$branch_here" "$head_here" && g symbolic-ref HEAD "$branch_here" ||
       cant "the branch $branch_here"
   fi
-  rm -f "$keep/detached"
+  rm -f "$keep/detached" "$keep/spared"
 }
 {
 receive <<'/'
@@ -2529,7 +2545,11 @@ EOS
   cat "$tmp/followed"
   printf '/\ngo <<'\''/'\''\n'
   cat "$tmp/stale"
-  printf '/\ncommit\ngo <<'\''/'\''\n'
+  printf '/\ncommit <<'\''/'\''\n'
+  # With what's deleted here: git would write a file of a folder that's a link
+  # there now, in the link's place.
+  [ ! -s "$tmp/left" ] || sort -u "$tmp/left" "$tmp/absent"
+  printf '/\ngo <<'\''/'\''\n'
   cat "$tmp/absent"
   printf '/\nlinks <<'\''/'\''\n'
   cat "$tmp/links"
@@ -2858,7 +2878,8 @@ send() {
 }
 
 # what_to_send: from the states of both sides, what the scripts and rsync need:
-#   left        what still isn't brought back: it stays as it is there
+#   left        what still isn't brought back: it stays as it is there, unless
+#               its file changed here since, committed or not
 #   sending     the files' lines that the machine is to have
 #   regular     the files among them, for rsync; `links' the links, and where they lead
 #   absent      those that the commit has and that aren't here
@@ -2866,8 +2887,16 @@ send() {
 #   followed    what --send and the project's crew.json name, and git doesn't have
 what_to_send() {
   : >"$tmp/left"
-  [ -z "$before" ] ||
-    differing <(files_of "$tmp/here") <(files_of "$keep/now/here") | comm -13 - <(noted left) >"$tmp/left"
+  if [ -n "$before" ] && [ -s "$keep/now/left" ]; then
+    {
+      differing <(files_of "$tmp/here") <(files_of "$keep/now/here")
+      # One that's as its commit has it is in neither state. An old commit that
+      # git has no more tells nothing: then all of it stays.
+      in_repository diff-tree -r -z --name-only --no-renames --ignore-submodules=all \
+        "$(field head "$keep/now/here")" "$head" 2>/dev/null | tr '\0' '\n' | sort -u |
+        comm -23 - <(files_of "$tmp/here" | name_of)
+    } | sort -u | comm -13 - <(noted left) >"$tmp/left"
+  fi
   : >"$tmp/plain"
   named_to_send
   { tracked "$head"; files_of "$tmp/here" | grep '^100' | name_of; } | sort -u >"$tmp/git-has"

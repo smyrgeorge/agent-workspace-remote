@@ -85,7 +85,8 @@ An agent runs code on the machine, so what comes from there is checked:
 - **A file whose name one here has that git ignores,** such as your `.env`: yours stays.
 - **Nothing is written** through a link here, or outside the folder.
 
-What's left out is said, and stays there through the next `send`.
+What's left out is said, and stays there through the next `send`, staged or not. If you change that file here, yours
+goes there in its place.
 
 ## Where it is there
 
