@@ -1318,6 +1318,8 @@ hear() {  # $silent: for how long nothing was asked
 # $pids: the job's processes. Those of $groups, those under $root, and with
 # $all those with its mark in their environment, which a daemon keeps (/proc:
 # Linux). A group met on the way counts whole. Never ours, in $$'s group.
+# Each after its parent, to be told to end in that order: a shell whose command
+# is stopped before it goes on with its next one.
 members() {
   set --
   [ -z "$all" ] || set -- $(grep -lF "AGENT_WORKSPACE_REMOTE_JOB=$run" /proc/[0-9]*/environ 2>/dev/null)
@@ -1340,7 +1342,13 @@ members() {
           if (group[pid] != own) whole[group[pid]] = 1
         }
       } while (more)
-      for (pid in ours) printf " %s", pid
+      for (pid in ours) {
+        depth = 0
+        for (up = pid; (up in ours) && depth < 1000; up = parent[up]) depth++
+        at[depth] = at[depth] " " pid
+        if (depth > deepest) deepest = depth
+      }
+      for (depth = 1; depth <= deepest; depth++) printf "%s", at[depth]
       printf "/"
       for (id in whole) printf " %s", id
     }')

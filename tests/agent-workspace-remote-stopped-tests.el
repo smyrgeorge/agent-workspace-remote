@@ -75,6 +75,23 @@
                   (lambda (seconds) (concat "PATH=$PATH:/opt/bin; " (funcall family seconds)))))
         (agent-workspace-remote-test-jobs--interrupted machine)))))
 
+(ert-deftest agent-workspace-remote-stopped/parents-first ()
+  "What's stopped is told so after its parent, whatever the order of their numbers.
+A shell whose command was stopped before it would go on with its next one."
+  (let* ((members (with-temp-buffer
+                    (insert-file-contents agent-workspace-remote-test-command)
+                    (re-search-forward "^members() {\\(?:.*\n\\)+?}$")
+                    (match-string 0)))
+         ;; Each the child of the one before; and one in the last one's group, its parent gone.
+         (pids (cl-loop for n below 40 collect (+ 100 (mod (* n 377) 1009))))
+         (rows (cl-loop for pid in pids and parent = 1 then pid
+                        collect (format "%d %d %d S" pid parent (if (eq pid (car (last pids))) pid (car pids)))))
+         (script (format "%s\nps() { cat <<'END'\n%s\n5000 1 %d S\nEND\n}\nroot=%d groups='' all=''\nmembers\necho $pids"
+                         members (string-join (reverse rows) "\n") (car (last pids)) (car pids)))
+         (found (mapcar #'string-to-number (split-string (car (process-lines "sh" "-c" script))))))
+    (should (equal (seq-difference found '(5000)) pids))
+    (should (memq 5000 found))))
+
 (ert-deftest agent-workspace-remote-stopped/past-its-time ()
   "A job past its machine's timeout_minutes: 124, said, and none of it left.
 Its files come back.  One whose command here was killed is stopped too."
