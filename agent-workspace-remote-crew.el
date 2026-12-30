@@ -389,18 +389,36 @@ its words, by its long name and by its short one: a rule names one of these."
 
 ;; ====== AGENT UI'S JSON ======
 
-(defun agent-workspace-remote--crew-inside (what path dir folder)
-  "A user error, naming WHAT, unless PATH, from DIR, is in FOLDER.
-PATH is read as Agent UI reads it, and followed where its links lead.  DIR
-and FOLDER are full paths."
+(defun agent-workspace-remote--crew-place (folder)
+  "FOLDER, an agent's worktree, as one request's paths are checked against it.
+A plist: `:folder', its full path, ending in /; `:parts', the names in its true
+name, nil if it isn't there (/home/ada/demo has home, ada and demo); and
+`:inside', a table of the files found in it.  Made anew for each request: a link
+may change between two."
+  (let ((file-name-handler-alist nil)
+        (folder (file-name-as-directory (expand-file-name folder))))
+    (list :folder folder
+          :parts (when (file-directory-p folder) (split-string (file-truename folder) "/" t))
+          :inside (make-hash-table :test #'equal))))
+
+(defun agent-workspace-remote--crew-inside (what path dir place)
+  "A user error, naming WHAT, unless PATH, from DIR, is in PLACE's folder.
+PATH is read as Agent UI reads it, and followed where its links lead, once a
+request: a diff names each file many times.  DIR is a full path, and PLACE as
+`agent-workspace-remote--crew-place' has it."
   ;; No handler: one would connect, for /ssh:HOST:FILE.
   (let* ((file-name-handler-alist nil)
-         (file (expand-file-name path dir)))
-    (unless (and (not (string-search "\0" path))
-                 (file-in-directory-p file folder)
-                 (file-in-directory-p (file-truename file) (file-truename folder)))
-      (agent-workspace-remote--crew-refuse
-       "agent-ui: %s %s isn't in your worktree: name it by its path from the worktree's top" what path))))
+         (file (expand-file-name path dir))
+         (inside (plist-get place :inside))
+         (parts (plist-get place :parts)))
+    (unless (gethash file inside)
+      ;; `file-in-directory-p' would follow the worktree's links again for each file.
+      (unless (and parts
+                   (not (string-search "\0" path))
+                   (equal parts (seq-take (split-string (file-truename file) "/" t) (length parts))))
+        (agent-workspace-remote--crew-refuse
+         "agent-ui: %s %s isn't in your worktree: name it by its path from the worktree's top" what path))
+      (puthash file t inside))))
 
 (defun agent-workspace-remote--crew-unquoted (name)
   "NAME, one of a diff's, without git's quotes (\"b/\\303\\251\") if it has any."
@@ -434,15 +452,15 @@ and FOLDER are full paths."
       ;; diff -u's has its date after a tab.
       (list rest (car (split-string rest "\t")))))))
 
-(defun agent-workspace-remote--crew-check-diff (diff dir folder)
-  "A user error if DIFF, a text, names a file from DIR that isn't in FOLDER."
+(defun agent-workspace-remote--crew-check-diff (diff dir place)
+  "A user error if DIFF, a text, names a file from DIR that isn't in PLACE."
   (dolist (line (split-string diff "\n"))
     (dolist (name (agent-workspace-remote--crew-diff-names line))
       (let ((name (agent-workspace-remote--crew-unquoted name)))
         (unless (member name '("" "/dev/null"))
-          (agent-workspace-remote--crew-inside "diff:" name dir folder)
+          (agent-workspace-remote--crew-inside "diff:" name dir place)
           (when (string-match "\\`[ab]/" name)
-            (agent-workspace-remote--crew-inside "diff:" (substring name 2) dir folder)))))))
+            (agent-workspace-remote--crew-inside "diff:" (substring name 2) dir place)))))))
 
 (defun agent-workspace-remote--crew-json (text)
   "TEXT, JSON, as Lisp: an object a plist, an array a vector.
@@ -457,25 +475,26 @@ that begins with false, a keyword, can't be told from an object."
 VALUE is JSON as `agent-workspace-remote--crew-json' reads it."
   (consp value))
 
-(defun agent-workspace-remote--crew-check-files (files dir folder)
-  "A user error if one of FILES, an array of Agent UI's, isn't in FOLDER.
+(defun agent-workspace-remote--crew-check-files (files dir place)
+  "A user error if one of FILES, an array of Agent UI's, isn't in PLACE.
 Each is a path from DIR, or an object with a `path'.  FILES an object: what's
 in it is looked at the same way."
   (dolist (file (append files nil))
-    (cond ((stringp file) (agent-workspace-remote--crew-inside "files:" file dir folder))
+    (cond ((stringp file) (agent-workspace-remote--crew-inside "files:" file dir place))
           ((agent-workspace-remote--crew-object-p file)
            (cl-loop for (key path) on file by #'cddr
                     when (and (eq key :path) (stringp path))
-                    do (agent-workspace-remote--crew-inside "files:" path dir folder))))))
+                    do (agent-workspace-remote--crew-inside "files:" path dir place))))))
 
-(defun agent-workspace-remote--crew-check-object (object folder)
+(defun agent-workspace-remote--crew-check-object (object place)
   "A user error if OBJECT, of Agent UI's JSON, may do more than show something.
-Its paths have to be in FOLDER.  Every one of its keys is looked at, one given
+Its paths have to be in PLACE.  Every one of its keys is looked at, one given
 twice too: which of the two counts isn't ours to say."
-  (let ((dir folder))
+  (let* ((folder (plist-get place :folder))
+         (dir folder))
     (cl-loop for (key value) on object by #'cddr
              when (and (eq key :dir) (stringp value))
-             do (agent-workspace-remote--crew-inside "dir" value folder folder)
+             do (agent-workspace-remote--crew-inside "dir" value folder place)
              (setq dir (file-name-as-directory (expand-file-name value folder))))
     (cl-loop
      for (key value) on object by #'cddr
@@ -484,23 +503,23 @@ twice too: which of the two counts isn't ours to say."
            (agent-workspace-remote--crew-refuse
             "agent-ui: no source from a machine, as it runs a command in the user's Emacs: update the component yourself"))
           ((and :file (guard (stringp value)))
-           (agent-workspace-remote--crew-inside "file" value folder folder))
+           (agent-workspace-remote--crew-inside "file" value folder place))
           ((and :url (guard (stringp value)))
            (unless (string-match-p "\\`https?://" value)
              (agent-workspace-remote--crew-refuse "agent-ui: url %s: only an http or https address" value)))
           ((and :files (guard (or (vectorp value) (consp value))))
-           (agent-workspace-remote--crew-check-files value dir folder))
+           (agent-workspace-remote--crew-check-files value dir place))
           ((and :diff (guard (stringp value)))
-           (agent-workspace-remote--crew-check-diff value dir folder)))
-     (agent-workspace-remote--crew-check-value value folder))))
+           (agent-workspace-remote--crew-check-diff value dir place)))
+     (agent-workspace-remote--crew-check-value value place))))
 
-(defun agent-workspace-remote--crew-check-value (value folder)
+(defun agent-workspace-remote--crew-check-value (value place)
   "A user error if VALUE, of Agent UI's JSON, may do more than show something.
-That's a source, anywhere in it, or a path that isn't in FOLDER."
+That's a source, anywhere in it, or a path that isn't in PLACE."
   (cond ((agent-workspace-remote--crew-object-p value)
-         (agent-workspace-remote--crew-check-object value folder))
+         (agent-workspace-remote--crew-check-object value place))
         ((vectorp value)
-         (mapc (lambda (part) (agent-workspace-remote--crew-check-value part folder)) value))))
+         (mapc (lambda (part) (agent-workspace-remote--crew-check-value part place)) value))))
 
 (defun agent-workspace-remote--crew-check-json (request input folder)
   "A user error if the JSON of REQUEST, agent-ui's, isn't only to show something.
@@ -509,7 +528,8 @@ FOLDER."
   (let* ((operation (plist-get request :operation))
          (words (plist-get request :words))
          (texts (cond ((member operation '("show" "batch" "render")) words)
-                      ((member operation '("update" "append")) (cdr words)))))
+                      ((member operation '("update" "append")) (cdr words))))
+         (place (agent-workspace-remote--crew-place folder)))
     (when (and input (member operation '("show" "batch" "render" "update" "append")))
       (push (with-temp-buffer
               (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents input))
@@ -518,7 +538,7 @@ FOLDER."
     (dolist (text texts)
       (unless (string-empty-p (string-trim text))
         (agent-workspace-remote--crew-check-value
-         (agent-workspace-remote--crew-json text) (file-name-as-directory folder))))))
+         (agent-workspace-remote--crew-json text) place)))))
 
 ;; ====== THE REQUEST ======
 

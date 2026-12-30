@@ -241,6 +241,66 @@ In an argument, on the input, in an update, in a batch."
                       (show '(:type "html" :url "https://example.com/")) nil folder)
                      "show")))))
 
+(defun agent-workspace-remote-crew-tests--diff (names)
+  "The arguments that show a diff of the files NAMES, as git writes one."
+  (list "agent-ui" "show"
+        (json-serialize
+         (list :type "diff"
+               :diff (mapconcat (lambda (name)
+                                  (format "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-x\n+y\n"
+                                          name name name name))
+                                names "")))))
+
+(ert-deftest agent-workspace-remote-crew/a-path-checked-once ()
+  "A request follows the links of each path once, and the worktree's once.
+However many times a diff names it: Emacs waits meanwhile."
+  (agent-workspace-remote-crew-tests--in-worktree folder
+    (let* ((names (cl-loop for n below 100 collect (format "src/f%d.el" n)))
+           (followed nil)
+           (note (lambda (file &optional counter &rest _)
+                   ;; With a counter, it's `file-truename' calling itself.
+                   (unless counter (push (directory-file-name file) followed)))))
+      (advice-add 'file-truename :before note)
+      (unwind-protect
+          (should (equal (agent-workspace-remote-crew-tests--check
+                          (agent-workspace-remote-crew-tests--diff names) nil folder)
+                         "show"))
+        (advice-remove 'file-truename note))
+      (should (equal (sort (seq-filter (lambda (file) (string-prefix-p folder file)) followed) #'string<)
+                     (sort (cons folder
+                                 (cl-loop for name in names
+                                          append (list (expand-file-name name folder)
+                                                       (expand-file-name (concat "a/" name) folder)
+                                                       (expand-file-name (concat "b/" name) folder))))
+                           #'string<))))))
+
+(ert-deftest agent-workspace-remote-crew/a-link-out-named-again ()
+  "A path that a link leads out of the worktree is refused, named many times too.
+After others that are in it, and in each request: nothing is kept of the last."
+  (agent-workspace-remote-crew-tests--in-worktree folder
+    (let ((out (agent-workspace-remote-crew-tests--diff '("docs/a.png" "docs/a.png" "out/hosts" "out/hosts"))))
+      (dotimes (_ 2)
+        (agent-workspace-remote-crew-tests--refused "out/hosts isn't in your worktree" out nil folder)))
+    ;; A path that was in it, now a link out.
+    (let ((args (agent-workspace-remote-crew-tests--diff '("docs/a.png" "docs/a.png")))
+          (docs (expand-file-name "docs" folder)))
+      (should (equal (agent-workspace-remote-crew-tests--check args nil folder) "show"))
+      (delete-directory docs t)
+      (make-symbolic-link "/etc" docs)
+      (agent-workspace-remote-crew-tests--refused "docs/a.png isn't in your worktree" args nil folder))))
+
+(ert-deftest agent-workspace-remote-crew/a-worktree-by-a-link ()
+  "A worktree reached through a link has the files that are in it, and no other.
+One that isn't there has none."
+  (agent-workspace-remote-crew-tests--in-worktree folder
+    (let ((link (concat folder "-link"))
+          (args (agent-workspace-remote-crew-tests--diff '("docs/a.png"))))
+      (make-symbolic-link folder link)
+      (should (equal (agent-workspace-remote-crew-tests--check args nil link) "show"))
+      (agent-workspace-remote-crew-tests--refused
+       "isn't in your worktree" (agent-workspace-remote-crew-tests--diff '("out/hosts")) nil link)
+      (agent-workspace-remote-crew-tests--refused "isn't in your worktree" args nil (concat folder "-gone")))))
+
 (ert-deftest agent-workspace-remote-crew/an-array-that-begins-with-false ()
   "What's in an array is looked at, wherever it is and whatever comes before.
 Read as a list, one that begins with false looks like an object."
