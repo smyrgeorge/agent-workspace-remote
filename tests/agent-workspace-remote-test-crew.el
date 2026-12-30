@@ -45,6 +45,7 @@ while IFS= read -r line; do
   case $line in
     *'\"method\":\"initialize\"'*) answer '{\"protocolVersion\":1,\"agentCapabilities\":{},\"authMethods\":[]}' ;;
     *'\"method\":\"session/new\"'*)
+      printf '%s\\n' \"$line\" >>\"$HOME/sessions\"
       if [ -e \"$HOME/signed-out\" ]; then
         say \"\\\"id\\\":$id,\\\"error\\\":{\\\"code\\\":-32000,\\\"message\\\":\\\"Authentication required\\\"}\"
       else
@@ -163,6 +164,83 @@ Its machine is trusted, unless BODY starts with :not-trusted."
 (defun agent-workspace-remote-test-crew--there (script)
   "The output of SCRIPT run by sh on the machine, as its user."
   (agent-workspace-remote-test-run--on-machine agent-workspace-remote-test-crew--machine script))
+
+;; ====== ITS ROLE'S OTHER REPOSITORIES ======
+
+(defun agent-workspace-remote-test-crew--repository (name)
+  "A new repository NAME on main, with the file one, for a role to name."
+  (let ((dir (agent-workspace-remote-test-run--repository name "one" (concat name "\n"))))
+    (dolist (args '(("config" "user.name" "Somebody") ("config" "user.email" "somebody@example.com")
+                    ("branch" "-M" "main")))
+      (apply #'agent-workspace-remote-test-run--git dir args))
+    dir))
+
+(defun agent-workspace-remote-test-crew--stand-in-bd (project)
+  "PROJECT's issues are Agent workspace's stand-in's from now on.
+Return the folder to have first in PATH; the test is skipped without it."
+  (let ((bd (expand-file-name "tests/stand-in-bd.pl"
+                              (file-name-directory (file-truename (locate-library "agent-workspace")))))
+        (bin (make-temp-file "bin" t)))
+    (unless (and (executable-find "perl") (file-exists-p bd))
+      (ert-skip "No perl, or no stand-in bd in Agent workspace's tests"))
+    (write-region (format "#!/bin/sh\nexec perl %s \"$@\"\n" (shell-quote-argument bd)) nil
+                  (expand-file-name "bd" bin) nil 'silent)
+    (set-file-modes (expand-file-name "bd" bin) #o755)
+    (make-directory (expand-file-name ".beads" project))
+    (write-region ".beads/\n" nil (expand-file-name ".git/info/exclude" project) t 'silent)
+    bin))
+
+(defmacro agent-workspace-remote-test-crew-repositories (&rest body)
+  "Run BODY, in `agent-workspace-remote-test-crew', its builders with two more
+repositories: `ui' for the label ui, and `flow' for flow."
+  (declare (indent 0) (debug t))
+  `(let* ((bin (agent-workspace-remote-test-crew--stand-in-bd project))
+          (ui (agent-workspace-remote-test-crew--repository "ui"))
+          (flow (agent-workspace-remote-test-crew--repository "flow"))
+          (process-environment (cons (concat "PATH=" bin path-separator (getenv "PATH")) process-environment))
+          (exec-path (cons bin exec-path)))
+     (agent-workspace-remote-test-run--write
+      project ".agent-workspace/roles/builder.md"
+      (format "---
+description: builds
+labels: build
+kind: small
+runs-on: heavy
+repositories:
+  - ui: %s
+  - flow: %s
+deny: Edit(/{worktree:ui}/kept/**)
+---
+Yours of ui is {worktree:ui}, and of flow {worktree:flow}.
+" (directory-file-name ui) (directory-file-name flow)))
+     (agent-workspace-remote-test-run--git project "commit" "--quiet" "-am" "Repositories")
+     ,@body))
+
+(defun agent-workspace-remote-test-crew--give (agent labels)
+  "Give AGENT a new issue with LABELS, a text; its id, once its turn is over."
+  (let ((issue (plist-get (json-parse-string
+                           (agent-workspace-remote-test-machine-call
+                            "bd" "create" "--title" "The lexer" "--labels" labels "--json")
+                           :object-type 'plist)
+                          :id)))
+    (agent-workspace-give-issue agent issue "The lexer" "task")
+    (agent-workspace-remote-test-wait
+     (lambda () (string-search (concat "Work on " issue) (agent-workspace-remote-test-crew--there "cat prompts 2>/dev/null; true")))
+     "its prompt")
+    (agent-workspace-remote-test-crew--in agent 'done 'desk 'stuck 'hand)
+    issue))
+
+(defun agent-workspace-remote-test-crew--in-repository (agent repository script)
+  "The output of SCRIPT run by sh in AGENT's worktree here of REPOSITORY, its name."
+  (agent-workspace-remote-test-machine-call
+   "sh" "-c" (concat "cd \"$1\" || exit 1\n" script) "sh"
+   (directory-file-name (agent-workspace-repository-worktree agent repository))))
+
+(defun agent-workspace-remote-test-crew--script (text)
+  "Put TEXT in the file do of the machine's home folder, a script for sh.
+A prompt of the tests' agent can't have a quote."
+  (agent-workspace-remote-test-run--on-machine agent-workspace-remote-test-crew--machine
+                                               "printf '%s\\n' \"$1\" >do" text))
 
 (provide 'agent-workspace-remote-test-crew)
 ;;; agent-workspace-remote-test-crew.el ends here

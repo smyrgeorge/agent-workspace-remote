@@ -20,6 +20,7 @@ For [a crew's agents](crew-agents.md) both run by themselves, around each turn.
 | `--send PATH` | `send`: an ignored file or folder to send too, as for [a job](run.md#the-files-it-sends). Repeatable. |
 | `--bring` | `send`: bring back first what's on the machine, instead of being refused. |
 | `--project DIR` | The project whose machines count. Default: the folder's. |
+| `--others DIR` | Each git worktree in the folder DIR too, after this one, of whatever repository: an agent's of its role's [other repositories](crew-agents.md#its-roles-other-repositories). One that fails is named, and the others are synced all the same. For `give-up` too. |
 
 - **Your Emacs runs,** as for [`run`](run.md): it reads the project's list, and asks you [whether you trust the
   machine](machines.md#trusting-a-machine).
@@ -106,8 +107,8 @@ goes there in its place.
 
 ## Where it is there
 
-In `~/.cache/agent-workspace-remote/clones/` on the machine: a clone for each project of each computer, and in it a
-worktree for each of the project's worktrees here. A job's [copy](run.md#the-folders-copy) of the same folder is apart
+In `~/.cache/agent-workspace-remote/clones/` on the machine: a clone for each repository of each computer, and in it a
+worktree for each of its worktrees that went there. A job's [copy](run.md#the-folders-copy) of the same folder is apart
 from it.
 
 - **Once the worktree here is gone,** the next `send` or job to that machine removes its worktree there. One with work

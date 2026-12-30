@@ -97,6 +97,12 @@
 #                                can still bring it back. The machine needn't be
 #                                reached. For the user: an agent never gives up
 #                                work by itself.
+#   send, bring, give-up --others DIR
+#                                For the crew: the same for each git worktree in
+#                                the folder DIR too, after --folder's: those that
+#                                an agent has of its role's other repositories.
+#                                One that fails is named, and the others are
+#                                synced all the same.
 #   agent-workspace-remote background --machine NAME [--folder DIR]
 #                                [--project DIR]
 #                                What runs there under the agents in DIR's
@@ -2589,14 +2595,28 @@ send_packages() {
 }
 
 # The folders there that an agent works in, for Emacs: "machine NAME", then
-# "folder HERE THERE" for each, full paths, a tab before each.
+# "folder HERE THERE" for each, full paths, a tab before each; and "repository
+# NAME THERE" for its worktree NAME of another repository, there or to come: an
+# agent is told once, as it starts, where they are.
 said_folders() {  # said_folders THERE: the worktree's
-  local home=${1%"/$copy/files"} from there
+  local home=${1%"/$copy/files"} from there dir path said=$nl
   printf 'machine %s\n' "$machine"
   printf 'folder\t%s\t%s\n' "$folder" "$1"
   [ ! -e "$tmp/sent-packages" ] || while IFS=$'\t' read -r from there; do
     printf 'folder\t%s\t%s\n' "$from" "$home/$there"
   done <"$tmp/sent-packages"
+  for dir in ${beside[@]+"${beside[@]}"}; do
+    there=$(trap - EXIT; folder=$dir; names_here; printf '%s\n' "$copy") || continue
+    printf 'repository\t%s\t%s\n' "${dir##*/}" "$home/$there/files"
+    said=$said${dir##*/}$nl
+  done
+  for path in ${repositories[@]+"${repositories[@]}"}; do
+    path=${path%/} dir=$others/${path##*/}
+    case $said in *"$nl${path##*/}$nl"*) continue ;; esac
+    # One that isn't there gets no worktree either: the crew says so.
+    there=$(trap - EXIT; clone_of "$path" && dir=$(to_be "$dir") && printf '%s\n' "$clone/worktrees/$(copy_name "$dir")") || continue
+    printf 'repository\t%s\t%s\n' "${path##*/}" "$home/$there/files"
+  done
 }
 
 note_request() {  # note_request ID ARGS DATA: read into $tmp/asks/ID, for answer_requests. Status 1: lost halfway, or none of ours
@@ -3293,10 +3313,19 @@ name_of() { cut -d ' ' -f 3- | sort -u; }  # the names of those lines
 
 differing() { comm -3 "$1" "$2" | sed "s/^$(printf '\t')//" | name_of; }  # differing LINES LINES: their names
 
+clone_of() {  # clone_of DIR: $repository, the one that the checkout DIR is of, and $clone, its clone there
+  local common
+  # shellcheck disable=SC2030,SC2031
+  common=$(cd "$1" 2>/dev/null && real "$(git rev-parse --git-common-dir 2>/dev/null)") || return 1
+  repository=$common
+  [ "${common##*/}" != .git ] || repository=${common%/.git}
+  clone=$clones/$(copy_name "$repository")
+}
+
 # names_here: $folder, the top of its worktree, and where what's ours for it is,
 # here and there.
 names_here() {
-  local name=$folder common
+  local name=$folder
   folder=$(real "$folder") || fail "--folder $name: no such folder"
   command -v git >/dev/null || fail "no git here: it carries the commits"
   command -v rsync >/dev/null || fail "no rsync here: it carries the files"
@@ -3307,13 +3336,9 @@ names_here() {
   [ -n "$folder" ] || fail "$name isn't in a git checkout"
   folder=$(real "$folder")
   [ -n "$project" ] || project=$folder
-  # shellcheck disable=SC2030,SC2031
-  common=$(cd "$folder" && real "$(git rev-parse --git-common-dir)") || fail "the git folder of $folder can't be read"
-  repository=$common
-  [ "${common##*/}" != .git ] || repository=${common%/.git}
+  clone_of "$folder" || fail "the git folder of $folder can't be read"
   object_format=$(git -C "$folder" rev-parse --show-object-format 2>/dev/null)
   [ "$object_format" != sha1 ] || object_format=""
-  clone=$clones/$(copy_name "$repository")
   copy=$clone/worktrees/$(copy_name "$folder")
   git_here=$(git -C "$folder" rev-parse --absolute-git-dir)
   keep=$git_here/agent-workspace-remote
@@ -3437,6 +3462,8 @@ links_of() {  # links_of NAMES LINKS-FILE: of the links there, those of NAMES
 connected() {  # connected NOT-DONE: $host is reached, or this command ends
   ! connect || return 0
   grep -v "$mux_noise" "$tmp/ssh" | plain_text >&2
+  # For each_other, which waits for it once.
+  [ -z "${AGENT_WORKSPACE_REMOTE_AWAY:-}" ] || printf '%s\n' "$machine" >>"$AGENT_WORKSPACE_REMOTE_AWAY"
   fail "$machine can't be reached over SSH; $1"
 }
 
@@ -3447,18 +3474,93 @@ look() {  # look [BACK]: the worktree there, in the files of seen_there
     fail "$machine: the worktree there can't be read; nothing was changed"
 }
 
+# An agent's worktrees of its role's other repositories, each in a folder of
+# $others, which is theirs alone. Each is synced as the agent's own is, by a
+# command of its own, to and from a clone of its repository.
+
+others_is() {  # others_is DIR: --others', which may not be there yet
+  others=${1%/}
+  case $others in /*) ;; *) others=$PWD/$others ;; esac
+}
+
+other_worktrees() {  # $beside: those there now
+  local dir
+  beside=()
+  [ -n "$others" ] || return 0
+  for dir in "$others"/*; do
+    # A worktree's .git is a file.
+    [ ! -f "$dir/.git" ] || beside+=("$dir")
+  done
+}
+
+# each_other WHAT OPERATION ARG...: OPERATION for each of $beside, whatever became
+# of those before. One that fails is named: it WHAT. Status: 0; 1 when one was
+# refused; 125 when one failed for another reason.
+each_other() {
+  local what=$1 dir status on worst=0
+  shift
+  for dir in ${beside[@]+"${beside[@]}"}; do
+    # Its machine wasn't reached for one before: that takes a while each time.
+    on=$(trap - EXIT; folder=$dir; names_here; noted machine) 2>/dev/null
+    if [ -n "$on" ] && grep -Fqx -- "$on" "$tmp/away" 2>/dev/null; then
+      note "${dir##*/}, the worktree of another repository in $dir, $what: $on can't be reached over SSH"
+      worst=125
+      continue
+    fi
+    AGENT_WORKSPACE_REMOTE_AWAY=$tmp/away \
+      sync_command "$@" --other --folder "$dir" --project "$project" >/dev/null 2>"$tmp/other"
+    status=$?
+    if [ "$status" -ne 0 ]; then
+      note "${dir##*/}, the worktree of another repository in $dir, $what:"
+      [ "$status" -eq 1 ] && [ "$worst" -ne 125 ] || status=125
+      worst=$status
+    fi
+    cat "$tmp/other" >&2
+  done
+  return "$worst"
+}
+
+# with_others WHAT OPERATION ARG...: OPERATION for $folder, then for each of $beside,
+# as each_other does. This command ends with it.
+with_others() {
+  local status worst
+  new_tmp
+  other_worktrees
+  [ -n "$project" ] || project_is "$folder"
+  AGENT_WORKSPACE_REMOTE_AWAY=$tmp/away sync_command "${@:2}" --folder "$folder" --project "$project"
+  status=$?
+  each_other "$@" || {
+    worst=$?
+    [ "$worst" -eq 1 ] && [ "$status" -ne 0 ] || status=$worst
+  }
+  exit "$status"
+}
+
+to_be() {  # to_be PATH: a full path, no link in it, though its last folders may not be there yet
+  local at=$1 rest=""
+  until [ -d "${at:-/}" ]; do
+    rest=/${at##*/}$rest
+    at=${at%/*}
+  done
+  at=$(real "${at:-/}") && printf '%s%s\n' "${at%/}" "$rest"
+}
+
 send() {
-  local usage='agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR] [--send PATH]... [--bring] [--project DIR]'
+  local usage='agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR] [--send PATH]... [--bring] [--project DIR] [--others DIR]'
   local label="" named="" project="" folder=. send=() path i tried=() back="" starts="" agent given=()
+  local others="" repositories=() other="" placed="" beside=()
   local head tree branch busy sync main_branch="" main_commit="" before parents todo most whose job
   while [ $# -gt 0 ]; do
-    case $1 in --on=*|--machine=*|--folder=*|--send=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in --on=*|--machine=*|--folder=*|--send=*|--project=*|--others=*|--repository=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
-      --on|--machine|--folder|--send|--project)
+      --on|--machine|--folder|--send|--project|--others|--repository)
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
         case $1 in
           --on) label_is "$2" ;; --machine) named=$2 ;; --folder) folder=$2 ;; --send) send+=("$2") ;;
-          --project) project_is "$2" ;;
+          --project) project_is "$2" ;; --others) others_is "$2" ;;
+          # With --agent: a repository that the agent may get a worktree of
+          # later, in --others' folder, to say already where that will be.
+          --repository) repositories+=("$2") ;;
         esac
         given+=("$1" "$2")
         shift 2 ;;
@@ -3466,6 +3568,8 @@ send() {
       # For Emacs, as an agent's session starts: a place is kept for it, the
       # crew's skills go too, and each folder there is said (said_folders).
       --agent) starts=1; given+=("$1"); shift ;;
+      # One of --others' (each_other): of another repository than the project.
+      --other) other=1; given+=("$1"); shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "send: unknown argument \"$1\"; $usage" ;;
     esac
@@ -3476,6 +3580,8 @@ send() {
     send_and_bring "${given[@]}"
     exit
   fi
+  # The agent's place, and all that's its alone, is seen to with its own worktree.
+  [ -n "$other" ] || placed=$starts
   new_tmp
   run=${tmp##*.}
   folder_here
@@ -3506,14 +3612,15 @@ send() {
     fi
     { read -r _; read -r machine; read -r host; read -r _; read -r _; read -r most; } <"$asked/reply"
     most_is_right
-    tail -n +7 "$asked/reply" >"$tmp/project-send"
+    # They're paths of the project's own.
+    if [ -n "$other" ]; then : ; else tail -n +7 "$asked/reply"; fi >"$tmp/project-send"
     if [ -n "$named" ]; then
       connected "nothing was sent"
-      [ -z "$starts" ] || place_or_next "nothing was sent"
+      [ -z "$placed" ] || place_or_next "nothing was sent"
       break
     fi
     if connect; then
-      [ -z "$starts" ] || place_or_next "nothing was sent" || continue
+      [ -z "$placed" ] || place_or_next "nothing was sent" || continue
       break
     fi
     grep -v "$mux_noise" "$tmp/ssh" >&2
@@ -3521,7 +3628,7 @@ send() {
     tried+=("$machine")
   done
 
-  [ -z "$starts" ] || { keep_place; alone_there "nothing was sent"; }
+  [ -z "$placed" ] || { keep_place; alone_there "nothing was sent"; }
   look
   # What's noted of another machine says nothing of this one.
   [ "$before" = "$machine" ] || before=""
@@ -3564,9 +3671,13 @@ send() {
   # Before the machine has the files: what's done there from then on isn't given up.
   not_given_up
   note_sync "$machine" "$tmp/here" "$tmp/there" "$tmp/left"
-  remove_copies
+  # Once is enough: it sees to those of every repository.
+  [ -n "$other" ] || remove_copies
   path=$(sed -n "s/^$run at //p" "$tmp/finished" | plain_text)
-  if [ -n "$starts" ]; then
+  other_worktrees
+  # Its place is kept meanwhile.
+  each_other "wasn't sent" send --bring --machine "$machine" ${starts:+--agent} || exit 125
+  if [ -n "$placed" ]; then
     send_packages
     # Its last touch: kept until the agent has it, or for about 3 minutes.
     hush
@@ -3584,6 +3695,7 @@ send_and_bring() {
   local status where=(--folder "$folder")
   [ -z "$project" ] || where+=(--project "$project")
   [ -z "$starts" ] || where+=(--agent)
+  [ -z "$other" ] || where+=(--other)
   new_tmp
   # The label says which machine only while none has the files.
   (names_here && [ -n "$(noted machine)" ] && [ "$(noted owner)" != here ]) 2>/dev/null &&
@@ -3733,19 +3845,22 @@ not_given_up() {  # that of $machine in $copy isn't any more; the others' still 
 # Nothing there is changed, but for its note of the last sync: what's there
 # counts as brought back, and the next send writes over it.
 give_up() {
-  local usage='agent-workspace-remote give-up [--folder DIR] [--project DIR]'
-  local project="" folder=. starts=1 knows
+  local usage='agent-workspace-remote give-up [--folder DIR] [--project DIR] [--others DIR]'
+  local project="" folder=. starts=1 knows others="" other="" beside=()
   while [ $# -gt 0 ]; do
-    case $1 in --folder=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in --folder=*|--project=*|--others=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
-      --folder|--project)
+      --folder|--project|--others)
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
-        case $1 in --folder) folder=$2 ;; --project) project_is "$2" ;; esac
+        case $1 in --folder) folder=$2 ;; --project) project_is "$2" ;; --others) others_is "$2" ;; esac
         shift 2 ;;
+      --other) other=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "give-up: unknown argument \"$1\"; $usage" ;;
     esac
   done
+  # With --other for its own too: none there says nothing, as others may have some.
+  [ -z "$others" ] || with_others "wasn't given up" give-up --other
   new_tmp
   run=${tmp##*.}
   folder_here
@@ -3760,7 +3875,7 @@ give_up() {
     # Given up already: those that couldn't be told are told now.
     cp "$keep/given-up" "$tmp/given-up"
   else
-    note "no machine has work of $folder that isn't back"
+    [ -n "$other" ] || note "no machine has work of $folder that isn't back"
     return 0
   fi
   share_connection
@@ -3808,36 +3923,39 @@ EOS
 }
 
 bring() {
-  local usage='agent-workspace-remote bring [--folder DIR] [--project DIR]'
-  local project="" folder=. trusted="" if_any="" starts="" was head tree sync
+  local usage='agent-workspace-remote bring [--folder DIR] [--project DIR] [--others DIR]'
+  local project="" folder=. trusted="" if_any="" starts="" was head tree sync others="" other="" beside=()
   while [ $# -gt 0 ]; do
-    case $1 in --folder=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in --folder=*|--project=*|--others=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
-      --folder|--project)
+      --folder|--project|--others)
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
-        case $1 in --folder) folder=$2 ;; --project) project_is "$2" ;; esac
+        case $1 in --folder) folder=$2 ;; --project) project_is "$2" ;; --others) others_is "$2" ;; esac
         shift 2 ;;
       # For send --bring: nothing there to bring back is no failure.
       --if-any) if_any=1; shift ;;
       # For Emacs, with no session of the agent here: one that still runs there
       # is stopped first.
       --agent) starts=1; shift ;;
+      --other) other=1; shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "bring: unknown argument \"$1\"; $usage" ;;
     esac
   done
+  [ -z "$others" ] || with_others "didn't come back" bring ${starts:+--agent}
   new_tmp
   run=${tmp##*.}
   folder_here
   machine=$(noted machine)
-  [ -z "$if_any" ] || { [ -n "$machine" ] && ! given_up; } || return 0
+  # One of --others may not have been sent yet, made in this turn say.
+  [ -z "$if_any$other" ] || { [ -n "$machine" ] && ! given_up; } || return 0
   [ -n "$machine" ] || fail "$folder wasn't sent to a machine: there's nothing to bring back"
   share_connection
   ask check "$project" "$machine"
   read -r machine host trusted _ <<<"$(tail -n +3 "$asked/reply")"
   [ "$trusted" = trusted ] || fail "$machine isn't trusted yet: M-x agent-workspace-remote-trust"
   connected "nothing was brought back"
-  [ -z "$starts" ] || alone_there "nothing was brought back"
+  [ -z "$starts" ] || [ -n "$other" ] || alone_there "nothing was brought back"
 
   look back
   if grep -q "^$run fresh\$" "$held"; then
