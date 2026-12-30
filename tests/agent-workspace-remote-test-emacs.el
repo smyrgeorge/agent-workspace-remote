@@ -56,9 +56,10 @@ PATH in place of its own, if given."
           (and path (list (concat "PATH=" path)))
           process-environment))
 
-(defun agent-workspace-remote-test-wait (function what)
-  "Wait until FUNCTION returns non-nil, and return that; fail with WHAT."
-  (let ((deadline (+ (float-time) 60)) value)
+(defun agent-workspace-remote-test-wait (function what &optional seconds)
+  "Wait until FUNCTION returns non-nil, and return that; fail with WHAT.
+SECONDS: how long at most, 60 by default."
+  (let ((deadline (+ (float-time) (or seconds 60))) value)
     (while (not (setq value (funcall function)))
       (when (> (float-time) deadline) (ert-fail what))
       (accept-process-output nil 0.02))
