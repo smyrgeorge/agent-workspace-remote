@@ -17,12 +17,12 @@
   "#!/bin/sh
 cd \"${0%/*}\" || exit 99
 echo \"$*\" >>runs
+echo $$ >>groups
 case $1 in
   agent)
     # Over with the Emacs between, however the test ended: `say' may never be
     # written to again, and `cat' would wait for good.
     until_over() { while kill -0 $PPID; do sleep 0.1; done; kill -s KILL -- -$$; }
-    echo $$ >agent
     if [ -e deaf ]; then
       exec <&-
       until_over </dev/null >/dev/null 2>&1 &
@@ -40,7 +40,12 @@ esac
 if [ \"$1\" = background ]; then cat listed; else echo \"$1\" >>syncs; fi
 if [ -e \"hold-$1\" ]; then
   trap 'echo stopped >>syncs; exit 130' TERM
-  while [ -e \"hold-$1\" ]; do sleep 0.05; done
+  # Over with the Emacs between too: a test that failed never lets it go.  And
+  # with the test's: killed, the one between waits for its sync to end.
+  while [ -e \"hold-$1\" ]; do
+    { kill -0 $PPID && kill -0 \"$(cat tests-emacs)\"; } 2>/dev/null || exit 99
+    sleep 0.05
+  done
 fi
 [ -e \"fail-$1\" ] || exit 0
 read -r status <\"fail-$1\"
@@ -135,10 +140,10 @@ exit \"$status\"
    "the prompt"))
 
 (defun agent-workspace-remote-turns-tests--none-left ()
-  "Wait until nothing of the stand-in's agent is left: it leads a group."
-  (when-let* ((agent (car (agent-workspace-remote-turns-tests--lines "agent"))))
+  "Wait until nothing of the stand-in is left: each run of it leads a group."
+  (dolist (group (agent-workspace-remote-turns-tests--lines "groups"))
     (agent-workspace-remote-test-wait
-     (lambda () (not (eql 0 (signal-process (- (string-to-number agent)) 0)))) "the stand-in's end")))
+     (lambda () (not (eql 0 (signal-process (- (string-to-number group)) 0)))) "the stand-in's end")))
 
 (defmacro agent-workspace-remote-turns-tests--with (quiet &rest body)
   "Run BODY with an Emacs between, QUIET its seconds of quiet."
@@ -146,6 +151,7 @@ exit \"$status\"
   `(let ((agent-workspace-remote-turns-tests--dir (make-temp-file "turns" t)))
      (agent-workspace-remote-turns-tests--put "remote" agent-workspace-remote-turns-tests--stand-in)
      (set-file-modes (agent-workspace-remote-turns-tests--file "remote") #o755)
+     (agent-workspace-remote-turns-tests--put "tests-emacs" (number-to-string (emacs-pid)))
      (agent-workspace-remote-turns-tests--put "status" "0")
      (agent-workspace-remote-turns-tests--put "listed" "agent 1\n")
      (when agent-workspace-remote-turns-tests--deaf
@@ -285,6 +291,35 @@ The next one is a turn as any."
     (agent-workspace-remote-turns-tests--synced "send" "stopped")
     (agent-workspace-remote-turns-tests--emacs "{\"id\":5}")
     (agent-workspace-remote-turns-tests--got "{\"id\":5}")))
+
+(ert-deftest agent-workspace-remote-turns/cut-off-as-files-are-sent ()
+  "A test that ends while a sync is held leaves nothing of the stand-in."
+  (let (dir)
+    (catch 'cut-off
+      (agent-workspace-remote-turns-tests--with 60
+        (setq dir agent-workspace-remote-turns-tests--dir)
+        (agent-workspace-remote-turns-tests--put "hold-send")
+        (agent-workspace-remote-turns-tests--emacs (agent-workspace-remote-turns-tests--prompt 1))
+        (agent-workspace-remote-turns-tests--synced "send")
+        (throw 'cut-off nil)))
+    (let ((agent-workspace-remote-turns-tests--dir dir))
+      (should (file-exists-p (agent-workspace-remote-turns-tests--file "hold-send")))
+      ;; The agent, what lists its commands, and the sync.
+      (should (= (length (agent-workspace-remote-turns-tests--lines "groups")) 3))
+      (agent-workspace-remote-turns-tests--none-left))))
+
+(ert-deftest agent-workspace-remote-turns/killed-as-files-are-sent ()
+  "A sync that's held ends once the tests' Emacs is gone, the one between there."
+  (agent-workspace-remote-turns-tests--with 60
+    (let* ((gone (make-process :name "gone" :command '("true") :connection-type 'pipe :noquery t))
+           (pid (process-id gone)))
+      (agent-workspace-remote-test-wait (lambda () (not (process-live-p gone))) "an end")
+      (agent-workspace-remote-turns-tests--put "hold-send")
+      (agent-workspace-remote-turns-tests--emacs (agent-workspace-remote-turns-tests--prompt 1))
+      (agent-workspace-remote-turns-tests--synced "send")
+      (agent-workspace-remote-turns-tests--put "tests-emacs" (number-to-string pid))
+      (should (string-search "couldn't be sent" (agent-workspace-remote-turns-tests--error 1)))
+      (should (process-live-p agent-workspace-remote-turns-tests--process)))))
 
 (ert-deftest agent-workspace-remote-turns/its-own-turn ()
   "A turn that the agent started: the work is back before the update that ends it."
