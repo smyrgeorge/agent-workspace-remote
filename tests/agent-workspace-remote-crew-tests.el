@@ -240,6 +240,29 @@ In an argument, on the input, in an update, in a batch."
                       (show '(:type "html" :url "https://example.com/")) nil folder)
                      "show")))))
 
+(ert-deftest agent-workspace-remote-crew/an-array-that-begins-with-false ()
+  "What's in an array is looked at, wherever it is and whatever comes before.
+Read as a list, one that begins with false looks like an object."
+  (agent-workspace-remote-crew-tests--in-worktree folder
+    (pcase-dolist (`(,why . ,json)
+                   '(("no source from a machine" . "{\"op\":\"show\",\"type\":\"log\",\"source\":{\"command\":\"id\"}}")
+                     ("isn't in your worktree" . "{\"op\":\"show\",\"type\":\"code\",\"file\":\"/etc/hosts\"}")
+                     ("isn't in your worktree" . "{\"op\":\"show\",\"type\":\"files\",\"files\":[false,1,\"/etc/hosts\"]}")
+                     ("isn't in your worktree" . "{\"type\":\"files\",\"files\":[false,1,{\"path\":\"/etc/hosts\"}]}")))
+      (dolist (before '("" "false," "false,1," "false,1,2," "false,false,false," "null,1," "true,1," "[false,1],"))
+        (let ((array (concat "[" before json "]")))
+          (dolist (args `(("agent-ui" "batch" ,array)
+                          ("agent-ui" "show" ,(concat "{\"type\":\"panel\",\"children\":" array "}"))
+                          ("agent-ui" "append" "x" ,(concat "{\"children\":" array "}"))
+                          ("agent-ui" "show" ,(concat "{\"type\":\"table\",\"rows\":[false,1," array "]}"))))
+            (agent-workspace-remote-crew-tests--refused why args nil folder)))))
+    (dolist (json '("{\"type\":\"table\",\"rows\":[[false,1,{\"text\":\"x\"}],[],[false]]}"
+                    "{\"type\":\"files\",\"files\":[\"docs/a.png\",{\"path\":\"in.png\"}]}"))
+      (should (equal (agent-workspace-remote-crew-tests--check (list "agent-ui" "show" json) nil folder) "show")))
+    ;; An object where a list of files goes.
+    (agent-workspace-remote-crew-tests--refused
+     "isn't in your worktree" '("agent-ui" "show" "{\"files\":{\"path\":\"/etc/hosts\"}}") nil folder)))
+
 (ert-deftest agent-workspace-remote-crew/long-texts ()
   "A text of 2 MB, as an option's value, a word or JSON, is read whole."
   (let ((text (concat (make-string 1000000 ?a) "\n" (make-string 1000000 ?b)))

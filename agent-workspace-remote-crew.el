@@ -441,14 +441,24 @@ and FOLDER are full paths."
           (when (string-match "\\`[ab]/" name)
             (agent-workspace-remote--crew-inside "diff:" (substring name 2) dir folder)))))))
 
+(defun agent-workspace-remote--crew-json (text)
+  "TEXT, JSON, as Lisp: an object a plist, an array a vector.
+A user error if it isn't JSON.  Agent UI reads an array as a list, where one
+that begins with false, a keyword, can't be told from an object."
+  (condition-case err
+      (json-parse-string text :object-type 'plist :array-type 'array :null-object nil :false-object :false)
+    (error (agent-workspace-remote--crew-refuse "agent-ui: bad JSON: %s" (error-message-string err)))))
+
 (defun agent-workspace-remote--crew-object-p (value)
-  "Whether VALUE, JSON read as Lisp, is an object with something in it."
-  (and (consp value) (keywordp (car value))))
+  "Whether VALUE is an object with something in it: {} is nil, as null is.
+VALUE is JSON as `agent-workspace-remote--crew-json' reads it."
+  (consp value))
 
 (defun agent-workspace-remote--crew-check-files (files dir folder)
-  "A user error if one of FILES, a list of Agent UI's, isn't in FOLDER.
-Each is a path from DIR, or an object with a `path'."
-  (dolist (file files)
+  "A user error if one of FILES, an array of Agent UI's, isn't in FOLDER.
+Each is a path from DIR, or an object with a `path'.  FILES an object: what's
+in it is looked at the same way."
+  (dolist (file (append files nil))
     (cond ((stringp file) (agent-workspace-remote--crew-inside "files:" file dir folder))
           ((agent-workspace-remote--crew-object-p file)
            (cl-loop for (key path) on file by #'cddr
@@ -475,7 +485,7 @@ twice too: which of the two counts isn't ours to say."
           ((and :url (guard (stringp value)))
            (unless (string-match-p "\\`https?://" value)
              (agent-workspace-remote--crew-refuse "agent-ui: url %s: only an http or https address" value)))
-          ((and :files (guard (listp value)))
+          ((and :files (guard (or (vectorp value) (consp value))))
            (agent-workspace-remote--crew-check-files value dir folder))
           ((and :diff (guard (stringp value)))
            (agent-workspace-remote--crew-check-diff value dir folder)))
@@ -486,8 +496,8 @@ twice too: which of the two counts isn't ours to say."
 That's a source, anywhere in it, or a path that isn't in FOLDER."
   (cond ((agent-workspace-remote--crew-object-p value)
          (agent-workspace-remote--crew-check-object value folder))
-        ((consp value)
-         (dolist (part value) (agent-workspace-remote--crew-check-value part folder)))))
+        ((vectorp value)
+         (mapc (lambda (part) (agent-workspace-remote--crew-check-value part folder)) value))))
 
 (defun agent-workspace-remote--crew-check-json (request input folder)
   "A user error if the JSON of REQUEST, agent-ui's, isn't only to show something.
@@ -505,11 +515,7 @@ FOLDER."
     (dolist (text texts)
       (unless (string-empty-p (string-trim text))
         (agent-workspace-remote--crew-check-value
-         (condition-case err
-             ;; As Agent UI reads it.
-             (json-parse-string text :object-type 'plist :array-type 'list :null-object nil :false-object :false)
-           (error (agent-workspace-remote--crew-refuse "agent-ui: bad JSON: %s" (error-message-string err))))
-         (file-name-as-directory folder))))))
+         (agent-workspace-remote--crew-json text) (file-name-as-directory folder))))))
 
 ;; ====== THE REQUEST ======
 
