@@ -150,6 +150,7 @@ As commands still ran, it's tried again later.")
 (defvar agent-workspace-remote-turns--looking nil "The count that runs outside a turn, or nil: a list of its own.")
 (defvar agent-workspace-remote-turns--step 0 "How many counts in a row changed nothing.")
 (defvar agent-workspace-remote-turns--agent nil "The process that carries the agent.")
+(defvar agent-workspace-remote-turns--deaf nil "Non-nil once the agent couldn't be written to.")
 (defvar agent-workspace-remote-turns--from-here nil "What came from Emacs and waits: lines, or `end'.")
 (defvar agent-workspace-remote-turns--from-there nil
   "What came from the agent and waits.
@@ -207,13 +208,19 @@ parts: they're joined once."
   (send-string-to-terminal (concat line "\n")))
 
 (defun agent-workspace-remote-turns--to-agent (line)
-  "Send LINE to the agent, if it still runs."
+  "Send LINE to the agent, if it still runs.
+One that can't be written to is over: it would never answer."
   (when (process-live-p agent-workspace-remote-turns--agent)
     (condition-case why
         (process-send-string agent-workspace-remote-turns--agent (concat line "\n"))
-      ;; It may end as it's written to: its sentinel says so.
-      (error (when (process-live-p agent-workspace-remote-turns--agent)
-               (message "The agent didn't get a message: %s" (error-message-string why)))))))
+      (error
+       (setq agent-workspace-remote-turns--deaf t)
+       ;; Its sentinel says that it's over.  Until Emacs 31 that's all: one that
+       ;; reads no more counts as ended.  Emacs 32 has it run on.
+       (when (process-live-p agent-workspace-remote-turns--agent)
+         (message "The agent didn't get a message, and is stopped: %s" (error-message-string why))
+         ;; With all that it started: it leads a group of its own.
+         (signal-process (- (process-id agent-workspace-remote-turns--agent)) 'TERM))))))
 
 (defun agent-workspace-remote-turns--fail (id why)
   "Answer Emacs's request ID with the error WHY, as JSON-RPC's internal one."
@@ -689,8 +696,9 @@ said as the agent's own words are."
 That of the commands it left running too.  With its status."
   (let ((end (lambda (&optional why)
                (when why (message "%s" why))
-               ;; 256 is Emacs's own, of one that it couldn't write to: 0 to a shell.
-               (kill-emacs (min 255 (process-exit-status agent-workspace-remote-turns--agent))))))
+               (kill-emacs (if agent-workspace-remote-turns--deaf
+                               255
+                             (process-exit-status agent-workspace-remote-turns--agent))))))
     (if (or agent-workspace-remote-turns--prompts agent-workspace-remote-turns--own
             (not (eql agent-workspace-remote-turns--commands 0)))
         (agent-workspace-remote-turns--after end)
