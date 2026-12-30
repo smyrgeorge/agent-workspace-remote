@@ -53,7 +53,7 @@
 (require 'subr-x)
 
 ;; Agent workspace's, loaded with its parts.
-(declare-function agent-workspace-agent-worktree "agent-workspace-core")
+(declare-function agent-workspace-agent-worktree "agent-workspace-core" (agent) t)
 (declare-function agent-workspace-caller "agent-workspace-request")
 (declare-function agent-workspace-session-deny "agent-workspace-session")
 (defvar agent-workspace-command)
