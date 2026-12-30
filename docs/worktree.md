@@ -9,7 +9,7 @@ agent-workspace-remote bring              # what changed there is here
 `send` makes this folder's git worktree the same on a machine, in a clone of its project, so that `git status`, `git diff`
 and `git commit` work there. It prints where: `buildbox:/home/me/.cache/...`. `bring` brings back what changed there.
 
-A crew's agents don't use it by themselves yet: it's what they need to work on a machine.
+For [a crew's agents](crew-agents.md) both run by themselves, around each turn.
 
 | Option | What it does |
 |---|---|
@@ -17,6 +17,7 @@ A crew's agents don't use it by themselves yet: it's what they need to work on a
 | `--machine NAME` | `send`: that machine, instead of `--on`. |
 | `--folder DIR` | The worktree. Default: the current folder's. All of it goes, from its top. |
 | `--send PATH` | `send`: an ignored file or folder to send too, as for [a job](run.md#the-files-it-sends). Repeatable. |
+| `--bring` | `send`: bring back first what's on the machine, instead of being refused. |
 | `--project DIR` | The project whose machines count. Default: the folder's. |
 
 - **Your Emacs runs,** as for [`run`](run.md): it reads the project's list, and asks you [whether you trust the

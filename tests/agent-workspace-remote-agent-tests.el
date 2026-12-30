@@ -14,6 +14,7 @@
 (require 'agent-workspace-remote-test-run)
 (require 'agent-workspace-remote-test-jobs)
 (require 'agent-workspace-remote-test-agent)
+(require 'agent-workspace-remote-test-worktree)
 
 (ert-deftest agent-workspace-remote-agent/answers ()
   "Each line reaches the program, and its answers come back, in order.
@@ -140,6 +141,21 @@ A size too small would have the program stopped, one too big its output skipped.
     (agent-workspace-remote-test-jobs--none-left machine "sleep 1821")
     (delete-process agent)))
 
+(ert-deftest agent-workspace-remote-agent/in-a-worktree ()
+  "With --folder it runs in that worktree there, with --env's variables.
+One that was never sent: it doesn't run."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-worktree--new "one" "one\n"))
+         (process-environment (append '("A=an a = b" "B=b") process-environment)))
+    (cl-flet ((run ()
+                (agent-workspace-remote-test-worktree--call
+                 machine dir "agent" "--machine" "buildbox" "--folder" dir "--env" "A" "--env" "NONE"
+                 "--" "sh" "-c" "pwd; cat one; echo \"$A-$B-${NONE-unset}\"")))
+      (agent-workspace-remote-test-ends (run) 125 "the worktree isn't there, in ~/.*: send it first")
+      (let ((there (agent-workspace-remote-test-worktree--send machine dir)))
+        (agent-workspace-remote-test-ends (run) 0)
+        (should (equal (plist-get (run) :out) (format "%s\none\nan a = b--unset\n" there)))))))
+
 (ert-deftest agent-workspace-remote-agent/wrong-uses ()
   "A wrong use, a label no machine has, or one not reached: 125, saying so."
   (let ((project (agent-workspace-remote-test-buildbox-project)))
@@ -147,6 +163,8 @@ A size too small would have the program stopped, one too big its output skipped.
                    '(("agent: on which machine" "--" "true")
                      ("agent: which command" "--on" "heavy")
                      ("agent: unknown argument \"--get\"" "--on" "heavy" "--get" "a" "--" "true")
+                     ("--on or --machine, one of them" "--on" "heavy" "--machine" "buildbox" "--" "true")
+                     ("--env 1A: a variable's name" "--on" "heavy" "--env" "1A" "--" "true")
                      ("nosuch" "--on" "nosuch" "--" "true")
                      ("buildbox can't be reached over SSH" "--on" "heavy" "--" "true")))
       (agent-workspace-remote-test-ends

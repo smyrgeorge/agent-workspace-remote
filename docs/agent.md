@@ -8,11 +8,14 @@ It runs a program that's talked to, such as a coding agent, on the first of [the
 has the label `heavy` and is reached. What the command reads goes to the program, and what the program writes comes out
 here, as if it ran on your computer.
 
-A crew's agents don't use it by themselves yet: it's what they need first.
+[A crew's agents](crew-agents.md) run with it by themselves.
 
 | Option | What it does |
 |---|---|
-| `--on LABEL` | The label the machine must have. Required. |
+| `--on LABEL` | The label the machine must have. This or `--machine` is required. |
+| `--machine NAME` | That machine, instead of `--on`. |
+| `--folder DIR` | Run it in DIR's [worktree there](worktree.md), which `send` put there. It syncs nothing itself. |
+| `--env NAME` | Give it that variable of the command's environment, if it's set. Repeatable. |
 | `--project DIR` | The project whose machines count. Default: the current folder's. |
 
 - **Your Emacs runs,** as for [`run`](run.md): it reads the project's list, and asks you [whether you trust the
@@ -20,8 +23,8 @@ A crew's agents don't use it by themselves yet: it's what they need first.
 - **What it needs:** `ssh` and `rsync` here, `sh`, `ps` and `rsync` on the machine, and the program itself.
 - **The program** is run as it is, by no shell. Its environment and its `PATH` are what `ssh HOST COMMAND` has there,
   with [the crew's commands](crew-commands.md) first: `agent-workspace`, `bd` and `agent-ui` there run on your computer.
-- **Its folder** is empty, a new one each time, in `~/.cache/agent-workspace-remote/agents/` on the machine. It goes once
-  the program has ended. No file of yours is sent, only [the skills](crew-commands.md#the-skills) of the crew's commands.
+- **Its folder,** without `--folder`, is empty, a new one each time, in `~/.cache/agent-workspace-remote/agents/` on the
+  machine. It goes once the program has ended. No file of yours is sent, only [the skills](crew-commands.md#the-skills) of the crew's commands.
 - **No place, no time limit:** it doesn't count in the machine's `max_jobs`, nor does `timeout_minutes` stop it. The
   machines' pane doesn't list it.
 

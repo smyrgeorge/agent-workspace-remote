@@ -242,5 +242,20 @@ Not while it has work that isn't back.  Then its clone, once the project's gone.
         (should (equal "1" (agent-workspace-remote-test-run--on-machine
                             machine "ls -d .cache/agent-workspace-remote/clones/* | wc -l | tr -d ' '")))))))
 
+(ert-deftest agent-workspace-remote-worktree/send-and-bring ()
+  "With --bring, what's on the machine is brought back, then all of it is sent."
+  (let* ((machine (agent-workspace-remote-test-machine))
+         (dir (agent-workspace-remote-test-worktree--new "one" "one\n"))
+         (there (agent-workspace-remote-test-worktree--send machine dir)))
+    (agent-workspace-remote-test-worktree--there machine there "echo two >>one; echo new >new")
+    (agent-workspace-remote-test-worktree--refused machine dir "send")
+    (should (equal there (agent-workspace-remote-test-worktree--send machine dir "--bring")))
+    (should (string-search "+two" (agent-workspace-remote-test-worktree--same machine dir there)))
+    ;; Brought back since, and changed there again: it's back all the same.
+    (agent-workspace-remote-test-worktree--bring machine dir)
+    (agent-workspace-remote-test-worktree--there machine there "echo three >>one")
+    (should (eql 0 (plist-get (agent-workspace-remote-test-worktree--call machine dir "send" "--on" "heavy" "--bring") :status)))
+    (should (string-search "+three" (agent-workspace-remote-test-worktree--same machine dir there)))))
+
 (provide 'agent-workspace-remote-worktree-tests)
 ;;; agent-workspace-remote-worktree-tests.el ends here

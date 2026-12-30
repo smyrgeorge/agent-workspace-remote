@@ -46,7 +46,8 @@
 #                                pipe or a variable, sh -c '...'; or --bash,
 #                                and one LINE, that bash runs there. No bash
 #                                there is 125, not LINE's failure.
-#   agent-workspace-remote agent --on LABEL [--project DIR]
+#   agent-workspace-remote agent --on LABEL|--machine NAME [--folder DIR]
+#                                [--env NAME]... [--project DIR]
 #                                -- COMMAND [ARG...]
 #                                COMMAND, a coding agent say, run on the first
 #                                machine with LABEL that's reached, in an empty
@@ -63,8 +64,12 @@
 #                                limit. There, agent-workspace, bd and
 #                                agent-ui run here what an agent may ask for,
 #                                and refuse the rest (docs/crew-commands.md).
+#                                --folder DIR: COMMAND runs in DIR's worktree
+#                                there instead, which send put there. It syncs
+#                                nothing itself.
+#                                --env NAME: as run's.
 #   agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR]
-#                                [--send PATH]... [--project DIR]
+#                                [--send PATH]... [--bring] [--project DIR]
 #                                DIR's worktree (default: this folder's) made
 #                                the same on the machine, in a clone of its
 #                                project there: its branch, commits, what's
@@ -74,6 +79,7 @@
 #                                It prints MACHINE:FOLDER, where they are.
 #                                Refused, with 1, while the machine has work
 #                                that isn't back.
+#                                --bring: brought back first then.
 #   agent-workspace-remote bring [--folder DIR] [--project DIR]
 #                                What changed there brought back the same way.
 #                                Refused, with 1, when something changed here
@@ -98,9 +104,11 @@
 #                                it's reached, its system, processors and
 #                                memory, and which commands it lacks, of
 #                                those a job needs: sh, rsync, ps, and those
-#                                in the crew.json's "needs". Only machines
-#                                the user trusts are connected to, and
-#                                nothing is changed there.
+#                                in the crew.json's "needs"; and git and the
+#                                programs of the agents whose role runs on
+#                                one of its labels. Only machines the user
+#                                trusts are connected to, and nothing is
+#                                changed there.
 #   agent-workspace-remote watch [--machine NAME] [--project DIR]
 #                                What NAME is doing: its processors' use, its
 #                                load, memory and disk, the jobs that run and
@@ -1721,6 +1729,7 @@ eval "$COUNT"
 
 agent_script() {  # agent_script COMMAND [ARG...]
   command_script 0
+  assigned work "$work"
   printf '%s\n' "$COUNT"
   cat <<'EOS'
 crew_commands() {
@@ -1774,6 +1783,7 @@ main() {
   mkdir "$dir" && mkdir "$dir/files" "$dir/in" "$dir/asks" "$dir/bin" && : >"$dir/out" && : >"$dir/err" &&
     mkfifo "$dir/in.pipe" "$dir/out.pipe" "$dir/err.pipe" "$dir/fed" "$dir/wake" && crew_commands && cd "$dir/files" ||
     no "~/$copy/runs can't be written"
+  [ -z "$work" ] || cd "$HOME/$work" || no "the worktree isn't there, in ~/$work: send it first"
   PATH=$dir/bin:$PATH
   export PATH
   echo "$run started"
@@ -2058,14 +2068,17 @@ stream() {
 }
 
 agent() {
-  local usage='agent-workspace-remote agent --on LABEL [--project DIR] -- COMMAND [ARG...]'
-  local label="" project="" minutes limit tried=() end="" status
+  local usage='agent-workspace-remote agent --on LABEL|--machine NAME [--folder DIR] [--env NAME]... [--project DIR] -- COMMAND [ARG...]'
+  local label="" named="" project="" folder="" env=() words=() work="" minutes limit tried=() end="" status
   while [ $# -gt 0 ]; do
-    case $1 in --on=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
+    case $1 in --on=*|--machine=*|--folder=*|--env=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
     case $1 in
-      --on|--project)
+      --on|--machine|--folder|--env|--project)
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
-        case $1 in --on) label_is "$2" ;; --project) project_is "$2" ;; esac
+        case $1 in
+          --on) label_is "$2" ;; --machine) named=$2 ;; --folder) folder=$2 ;; --env) env_is "$2" ;;
+          --project) project_is "$2" ;;
+        esac
         shift 2 ;;
       -h|--help) usage; exit 0 ;;
       --) shift; break ;;
@@ -2073,27 +2086,42 @@ agent() {
       *) break ;;
     esac
   done
-  [ -n "$label" ] || fail "agent: on which machine? --on LABEL; $usage"
+  [ -n "$label$named" ] || fail "agent: on which machine? --on LABEL, or --machine NAME; $usage"
+  [ -z "$label" ] || [ -z "$named" ] || fail "agent: --on or --machine, one of them; $usage"
   [ $# -gt 0 ] && [ -n "$1" ] || fail "agent: which command? $usage"
-  [ -n "$project" ] || project_is .
   # Read by read_input alone.
   exec 6<&0 </dev/null
   new_tmp
+  if [ -n "$folder" ]; then
+    names_here
+    work=$copy/files
+  fi
+  [ -n "$project" ] || project_is .
   share_connection
   copy=$root/agents run=${tmp##*.}
   { mkdir "$tmp/in" "$tmp/asks" && mkfifo "$tmp/wake" "$tmp/requests"; } || fail "the temp folder can't be written"
   exec 5<>"$tmp/wake" 7<>"$tmp/requests"
 
   while :; do
-    ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
+    if [ -n "$named" ]; then
+      ask named "$project" "$named"
+    else
+      ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
+    fi
     { read -r _; read -r machine; read -r host; read -r minutes; read -r limit; } <"$asked/reply"
+    if [ -n "$named" ]; then
+      connected "the command didn't run"
+      break
+    fi
     ! connect || break
     grep -v "$mux_noise" "$tmp/ssh" >&2
     note "$machine can't be reached over SSH"
     tried+=("$machine")
   done
-  send_packages
-  agent_script "$@" >"$tmp/job"
+  # They went with the worktree (send --agent), before the agent was told of them.
+  [ -n "$work" ] || send_packages
+  with_env "$@"
+  agent_script "${words[@]}" >"$tmp/job"
   # Whoever stops an agent may not wait long: once it's told there, the machine
   # sees to it.
   patience=15
@@ -2251,7 +2279,7 @@ send_packages() {
   { mkdir "$tmp/bin" && crew_script >"$tmp/bin/command" && chmod 755 "$tmp/bin/command"; } ||
     fail "the temp folder can't be written"
   while read -r name from; do
-    there=$copy/packages/$(copy_name "$from")
+    there=$root/agents/packages/$(copy_name "$from")
     parts=()
     for part in skills docs starters; do
       [ ! -d "$from/$part" ] || parts+=("$from/$part")
@@ -2263,9 +2291,21 @@ send_packages() {
     # Links followed: a package's files may be links to another folder's.
     on_host "$tmp/package" >/dev/null 2>&1 </dev/null &&
       rsync -rLpt --delete --exclude=images -e "${SSH[*]}" "${parts[@]}" "$tmp/bin/$name/bin" "$host:$there/" \
-        >/dev/null 2>"$tmp/ssh" </dev/null ||
+        >/dev/null 2>"$tmp/ssh" </dev/null &&
+      printf '%s\t%s\n' "$from" "$there" >>"$tmp/sent-packages" ||
       note "$machine: the skill of $name couldn't be sent, so the agent can't read it there: $(grep -v "$mux_noise" "$tmp/ssh" | tail -n 1 | plain_text)"
   done <"$tmp/packages"
+}
+
+# The folders there that an agent works in, for Emacs: "machine NAME", then
+# "folder HERE THERE" for each, full paths, a tab before each.
+said_folders() {  # said_folders THERE: the worktree's
+  local home=${1%"/$copy/files"} from there
+  printf 'machine %s\n' "$machine"
+  printf 'folder\t%s\t%s\n' "$folder" "$1"
+  [ ! -e "$tmp/sent-packages" ] || while IFS=$'\t' read -r from there; do
+    printf 'folder\t%s\t%s\n' "$from" "$home/$there"
+  done <"$tmp/sent-packages"
 }
 
 note_request() {  # note_request ID ARGS DATA: read into $tmp/asks/ID, for answer_requests. Status 1: lost halfway, or none of ours
@@ -2957,10 +2997,10 @@ name_of() { cut -d ' ' -f 3- | sort -u; }  # the names of those lines
 
 differing() { comm -3 "$1" "$2" | sed "s/^$(printf '\t')//" | name_of; }  # differing LINES LINES: their names
 
-# folder_here: $folder, the top of its worktree, and what's ours for it. No
-# other command syncs it from now on.
-folder_here() {
-  local name=$folder common pid
+# names_here: $folder, the top of its worktree, and where what's ours for it is,
+# here and there.
+names_here() {
+  local name=$folder common
   folder=$(real "$folder") || fail "--folder $name: no such folder"
   command -v git >/dev/null || fail "no git here: it carries the commits"
   command -v rsync >/dev/null || fail "no rsync here: it carries the files"
@@ -2982,6 +3022,12 @@ folder_here() {
   their_ref=refs/agent-workspace-remote/${copy##*/}
   git_here=$(git -C "$folder" rev-parse --absolute-git-dir)
   keep=$git_here/agent-workspace-remote
+}
+
+# folder_here: the same, and no other command syncs it from now on.
+folder_here() {
+  local pid
+  names_here
   mkdir -p "$keep" || fail "$keep can't be made"
   if ! mkdir "$keep/lock" 2>/dev/null; then
     pid=$(cat "$keep/lock/pid" 2>/dev/null) || { sleep 1; pid=$(cat "$keep/lock/pid" 2>/dev/null); }
@@ -3081,8 +3127,8 @@ look() {  # look [BACK]: the worktree there, in the files of seen_there
 }
 
 send() {
-  local usage='agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR] [--send PATH]... [--project DIR]'
-  local label="" named="" project="" folder=. send=() path i tried=()
+  local usage='agent-workspace-remote send --on LABEL|--machine NAME [--folder DIR] [--send PATH]... [--bring] [--project DIR]'
+  local label="" named="" project="" folder=. send=() path i tried=() back="" agent="" given=()
   local head tree branch busy sync main_branch="" main_commit="" before parents todo
   while [ $# -gt 0 ]; do
     case $1 in --on=*|--machine=*|--folder=*|--send=*|--project=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;; esac
@@ -3093,13 +3139,22 @@ send() {
           --on) label_is "$2" ;; --machine) named=$2 ;; --folder) folder=$2 ;; --send) send+=("$2") ;;
           --project) project_is "$2" ;;
         esac
+        given+=("$1" "$2")
         shift 2 ;;
+      --bring) back=1; shift ;;
+      # For Emacs, as an agent's session starts: the crew's skills go too, and
+      # each folder there is said (said_folders).
+      --agent) agent=1; given+=("$1"); shift ;;
       -h|--help) usage; exit 0 ;;
       *) fail "send: unknown argument \"$1\"; $usage" ;;
     esac
   done
   [ -n "$label$named" ] || fail "send: to which machine? --on LABEL, or --machine NAME; $usage"
   [ -z "$label" ] || [ -z "$named" ] || fail "send: --on or --machine, one of them; $usage"
+  if [ -n "$back" ]; then
+    send_and_bring "${given[@]}"
+    exit
+  fi
   new_tmp
   run=${tmp##*.}
   folder_here
@@ -3178,7 +3233,44 @@ send() {
     fail "$machine: the files aren't all there; run it again"
   note_sync "$machine" "$tmp/here" "$tmp/there" "$tmp/left"
   remove_copies
-  printf '%s:%s\n' "$machine" "$(sed -n "s/^$run at //p" "$tmp/finished" | plain_text)"
+  path=$(sed -n "s/^$run at //p" "$tmp/finished" | plain_text)
+  if [ -n "$agent" ]; then
+    send_packages
+    said_folders "$path"
+  else
+    printf '%s:%s\n' "$machine" "$path"
+  fi
+}
+
+# send_and_bring ARG...: send with ARGs, what's there from before brought back
+# first, if something is. Each is a command of its own, as from a shell.
+send_and_bring() {
+  local status where=(--folder "$folder")
+  [ -z "$project" ] || where+=(--project "$project")
+  new_tmp
+  # The label says which machine only while none has the files.
+  (names_here && [ -n "$(noted machine)" ] && [ "$(noted owner)" != here ]) 2>/dev/null &&
+    sync_command bring "${where[@]}" 2>/dev/null
+  sync_command send "$@" 2>"$tmp/said"
+  status=$?
+  if [ "$status" -ne 1 ]; then
+    cat "$tmp/said" >&2
+    return "$status"
+  fi
+  # What it's refused for is most often that. If not, it's said by the second.
+  sync_command bring "${where[@]}" || return
+  sync_command send "$@"
+}
+
+sync_command() {  # sync_command ARG...: this command with ARGs, which a signal to this one ends too
+  local pid status
+  "$self" "$@" </dev/null &
+  pid=$!
+  trap 'trap "" INT TERM HUP; kill "$pid" 2>/dev/null; wait "$pid"; exit 130' INT TERM HUP
+  wait "$pid"
+  status=$?
+  trap interrupted INT TERM HUP
+  return "$status"
 }
 
 # what_to_send: from the states of both sides, what the scripts and rsync need:
@@ -3248,7 +3340,7 @@ bring() {
   [ -n "$machine" ] || fail "$folder wasn't sent to a machine: there's nothing to bring back"
   share_connection
   ask check "$project" "$machine"
-  read -r machine host trusted <<<"$(tail -n +3 "$asked/reply")"
+  read -r machine host trusted _ <<<"$(tail -n +3 "$asked/reply")"
   [ "$trusted" = trusted ] || fail "$machine isn't trusted yet: M-x agent-workspace-remote-trust"
   connected "nothing was brought back"
 
@@ -3669,9 +3761,27 @@ value_of() {  # value_of NAME: the variable's value in $environment, and a "."; 
   [ -n "${!1+set}" ] && printf '%s.' "${!1}"
 }
 
+env_is() {  # env_is NAME: --env's, one more in $env
+  case $1 in [!A-Za-z_]*|*[!A-Za-z0-9_]*) fail "--env $1: a variable's name, of letters, digits and \"_\"" ;; esac
+  env+=("$1")
+}
+
+with_env() {  # with_env COMMAND [ARG...]: in $words, the command that runs it with those variables of $env that are set here
+  local name value
+  words=("$@")
+  [ "${#env[@]}" -gt 0 ] || return 0
+  # sh between them: env would take a COMMAND with a "=" for a variable.
+  # shellcheck disable=SC2016 # expanded there
+  words=(sh -c 'exec "$@"' sh "$@")
+  for name in "${env[@]}"; do
+    ! value=$(value_of "$name") || words=("$name=${value%.}" "${words[@]}")
+  done
+  words=(env "${words[@]}")
+}
+
 run() {
   local usage='agent-workspace-remote run --on LABEL [--folder DIR] [--send PATH]... [--get PATH]... [--env NAME]... [--project DIR] [--bash] -- COMMAND [ARG...]'
-  local env=() line="" value
+  local env=() words=() line=""
   local agent label="" project="" folder=. send=() get=() path status name machine="" host="" minutes="" limit="" at
   local end="" tried=() i lacking=""
   while [ $# -gt 0 ]; do
@@ -3682,9 +3792,7 @@ run() {
         [ $# -ge 2 ] && [ -n "$2" ] || fail "$1: give it a value"
         case $1 in
           --on) label_is "$2" ;; --folder) folder=$2 ;; --send) send+=("$2") ;; --get) get+=("$2") ;;
-          --env)
-            case $2 in [!A-Za-z_]*|*[!A-Za-z0-9_]*) fail "--env $2: a variable's name, of letters, digits and \"_\"" ;; esac
-            env+=("$2") ;;
+          --env) env_is "$2" ;;
           --project) project_is "$2" ;;
         esac
         shift 2 ;;
@@ -3741,15 +3849,8 @@ run() {
     }
     exec bash -c "$1"' sh "$1"
   fi
-  if [ "${#env[@]}" -gt 0 ]; then
-    # sh between them: env would take a COMMAND with a "=" for a variable.
-    # shellcheck disable=SC2016 # expanded there
-    set -- sh -c 'exec "$@"' sh "$@"
-    for name in "${env[@]}"; do
-      ! value=$(value_of "$name") || set -- "$name=${value%.}" "$@"
-    done
-    set -- env "$@"
-  fi
+  with_env "$@"
+  set -- "${words[@]}"
 
   while :; do
     ask machine "$project" "$label" ${tried[@]+"${tried[@]}"}
@@ -3861,12 +3962,12 @@ visit() {
 }
 
 # each_machine FUNCTION NOT-DONE LINE: FUNCTION called with the name of each
-# of Emacs's reply that you trust, from LINE on, its host in $host. Its status 1
-# ends this command with 1, 2 with 125, as a machine you don't trust does:
-# those are NOT-DONE.
+# of Emacs's reply that you trust, from LINE on, its host in $host, and what
+# else its line has in $programs. Its status 1 ends this command with 1, 2 with
+# 125, as a machine you don't trust does: those are NOT-DONE.
 each_machine() {
-  local name host trusted lacking="" undone=""
-  while read -r name host trusted; do
+  local name host trusted programs lacking="" undone=""
+  while read -r name host trusted programs; do
     if [ "$trusted" != trusted ]; then
       printf "%s: %s, as you don't trust it yet: M-x agent-workspace-remote-trust\n" "$name" "$2"
       undone="$undone, $name"
@@ -3884,6 +3985,8 @@ each_machine() {
 # couldn't be checked.
 check_machine() {
   local status missing value
+  # shellcheck disable=SC2086 # a command each
+  check_script sh rsync ps $needs $programs >"$tmp/check"
   visit "$1" "$tmp/check"
   status=$?
   [ "$status" -ne 255 ] || return 2
@@ -4036,7 +4139,7 @@ on_machine() {
   fi
   share_connection
   ask check "$project" "$machine"
-  read -r machine host trusted <<<"$(tail -n +3 "$asked/reply")"
+  read -r machine host trusted _ <<<"$(tail -n +3 "$asked/reply")"
   [ "$trusted" = trusted ] || fail "$machine isn't trusted yet: M-x agent-workspace-remote-trust"
 }
 
@@ -4195,8 +4298,6 @@ check() {
   ask check "$project" "$name"
   run=${tmp##*.}
   { read -r _; read -r needs; } <"$asked/reply"
-  # shellcheck disable=SC2086 # a command each
-  check_script sh rsync ps $needs >"$tmp/check"
   each_machine check_machine "not checked" 3
 }
 
