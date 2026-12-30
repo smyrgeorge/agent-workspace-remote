@@ -86,6 +86,19 @@ Agent UI and agent-shell come with Agent workspace."
     (should (equal (mapcar #'car requires) '(emacs agent-workspace)))
     (should (equal (cadr (assq 'emacs requires)) "29.1"))))
 
+(ert-deftest agent-workspace-remote/a-write-to-a-program-that-ended ()
+  "It's an error in the tests' Emacs, as in yours, and doesn't end it.
+What Emacs starts isn't made to ignore PIPE by that (scripts/test.sh)."
+  (let ((process (make-process :name "deaf" :connection-type 'pipe :noquery t
+                               :command '("sh" "-c" "exec <&-; echo closed; exec sleep 30")
+                               :filter (lambda (process _text) (process-put process 'closed t)))))
+    (unwind-protect
+        (progn
+          (while (not (process-get process 'closed)) (accept-process-output process 0.1))
+          (should-error (process-send-string process "a line\n")))
+      (delete-process process)))
+  (should (equal (shell-command-to-string "sh -c 'kill -s PIPE $$; echo ignored' 2>/dev/null") "")))
+
 (ert-deftest agent-workspace-remote/a-test-file-for-each-package-file ()
   "Each package file X.el has its tests in tests/X-tests.el."
   (let ((files (remove "agent-workspace-remote-autoloads.el"

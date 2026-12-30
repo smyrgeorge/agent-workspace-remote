@@ -89,6 +89,11 @@ EOF
   return "$status"
 }
 
+# An Emacs without a window doesn't ignore PIPE, as yours does: a test that
+# writes to a program that just ended would end it, and the file's other tests.
+# What Emacs starts has PIPE as usual.
+trap '' PIPE
+
 before=$(user_sockets)
 own=$(mktemp -d /tmp/aw-remote-tests.XXXXXX) || exit 2
 trap 'rm -rf "$own"' EXIT
