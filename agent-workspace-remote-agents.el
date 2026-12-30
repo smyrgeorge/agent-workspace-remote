@@ -77,7 +77,10 @@ back first.  Return a function that stops this."
             (lambda (status out err)
               (funcall answer
                        (if (eql status 0)
-                           (agent-workspace-remote--agent-carried agent worktree server out)
+                           ;; Not answered, the agent would wait for ever.
+                           (condition-case why
+                               (agent-workspace-remote--agent-carried agent worktree server out)
+                             (error (error-message-string why)))
                          (agent-workspace-remote--all-said err)))))))
       (lambda ()
         (when (process-live-p process)

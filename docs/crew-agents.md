@@ -35,8 +35,8 @@ set before the package is loaded is kept.
 - **It never runs here instead.** No machine with the label, none reached, or one that you refused: the agent is stuck,
   and says why. Wake it to try again.
 - **What it has of yours:** its worktree, the project's main branch and the crew's skills. Of your environment, only the
-  names it goes by in the crew. `agent-workspace`, `bd` and `agent-ui` there run on your computer, if they're [what an
-  agent may ask for](crew-commands.md).
+  names it goes by in the crew and, for OpenCode, what its role is denied. `agent-workspace`, `bd` and `agent-ui` there
+  run on your computer, if they're [what an agent may ask for](crew-commands.md).
 - **Not signed in there,** it says so in its session, and on which machine.
 
 ## Its files

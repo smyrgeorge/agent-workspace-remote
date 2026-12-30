@@ -143,10 +143,10 @@ parts: they're joined once."
   (when (process-live-p agent-workspace-remote-turns--agent)
     (ignore-errors (process-send-string agent-workspace-remote-turns--agent (concat line "\n")))))
 
-(defun agent-workspace-remote-turns--fail (id why &optional code)
-  "Answer Emacs's request ID with the error WHY, its CODE an internal one's."
+(defun agent-workspace-remote-turns--fail (id why)
+  "Answer Emacs's request ID with the error WHY, as JSON-RPC's internal one."
   (agent-workspace-remote-turns--to-emacs
-   (agent-workspace-remote-turns--text (list :id id :error (list :code (or code -32603) :message why)))))
+   (agent-workspace-remote-turns--text (list :id id :error (list :code -32603 :message why)))))
 
 ;; ====== BOTH WAYS ======
 

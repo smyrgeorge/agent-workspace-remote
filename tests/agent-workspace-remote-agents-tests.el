@@ -229,6 +229,29 @@ doesn't start.  Trusted, it starts there."
           (should (equal (delete-dups (delq nil callers)) (list ada)))
           (should (file-exists-p (expand-file-name ".beads/stand-in.json" project))))))))
 
+;; ====== ON NO MACHINE ======
+
+(ert-deftest agent-workspace-remote-agents/what-it-gets ()
+  "A kind's end of a turn, and the variables that go there: never a key."
+  (let ((agent-workspace-kinds '((claude :claude-code t) (none :claude-code t :turn-end-meta nil) (own :turn-end-meta its/end)
+                                 (codex) (opencode)))
+        (denied '("Bash(bd close:*)")))
+    (should (equal (mapcar #'agent-workspace-remote--turn-end-key '(claude none own codex))
+                   '(_claude/origin nil its/end nil)))
+    (cl-letf (((symbol-function 'agent-workspace-session-deny) (lambda (_agent) denied)))
+      (cl-flet ((variables (kind)
+                  (agent-workspace-remote--agent-variables (agent-workspace--make-agent :name "ada" :kind kind))))
+        (should (equal (variables 'codex) '("AGENT_WORKSPACE_AGENT" "BEADS_ACTOR")))
+        (should (equal (variables 'opencode) '("AGENT_WORKSPACE_AGENT" "BEADS_ACTOR" "OPENCODE_CONFIG_CONTENT")))
+        ;; Without rules it's your own settings, which may have a key.
+        (setq denied nil)
+        (should (equal (variables 'opencode) '("AGENT_WORKSPACE_AGENT" "BEADS_ACTOR")))))))
+
+(ert-deftest agent-workspace-remote-agents/an-answer-that-cant-be-read ()
+  "What the sending says isn't a place: said, no error."
+  (should (string-match-p "can't be read: nonsense"
+                          (agent-workspace-remote--agent-carried nil "/w/" "A=1" "nonsense\n"))))
+
 (provide 'agent-workspace-remote-agents-tests)
 
 ;;; agent-workspace-remote-agents-tests.el ends here
