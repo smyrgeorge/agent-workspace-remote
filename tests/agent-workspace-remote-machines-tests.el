@@ -99,34 +99,36 @@ A change by hand to either is read at once."
     (should-not (car read))
     (should (string-match-p "crew\\.json" (cadr read)))))
 
-(ert-deftest agent-workspace-remote-machines/what-the-jobs-need ()
-  "`needs', yours in place of the project's; a wrong one is an error."
-  (let ((project (agent-workspace-remote-test-project '(:b (:host "b")))))
-    (cl-flet ((needs (json &optional mine)
-                (agent-workspace-remote-test-list
-                 project (format "{\"version\": 2, \"agents\": [], \"settings\": {\"remote\": {\"needs\": %s}}}" json) mine)
-                (agent-workspace-remote--needs project)))
-      (should-not (agent-workspace-remote--needs project))
-      (should-not (needs "[]"))
-      (should (equal (needs "[\"emacs\", \"g++\", \"python3.12\"]") '("emacs" "g++" "python3.12")))
-      (should (equal (needs "[\"make\"]" t) '("make")))
-      (dolist (wrong '("\"make\"" "null" "{}" "{\"make\": true}" "[1]" "[\"\"]" "[\"a b\"]" "[\"-v\"]" "[\"a;b\"]"
-                       "[\"/bin/sh\"]" "[\"a\\nb\"]"))
-        (should (string-match-p "needs aren't a list" (cadr (should-error (needs wrong t) :type 'user-error))))))))
-
-(ert-deftest agent-workspace-remote-machines/what-to-send ()
-  "`send', yours in place of the project's; a wrong one is an error."
-  (let ((project (agent-workspace-remote-test-project '(:b (:host "b")))))
-    (cl-flet ((send (json &optional mine)
-                (agent-workspace-remote-test-list
-                 project (format "{\"version\": 2, \"agents\": [], \"settings\": {\"remote\": {\"send\": %s}}}" json) mine)
-                (agent-workspace-remote--send project)))
-      (should-not (agent-workspace-remote--send project))
-      (should-not (send "[]"))
-      (should (equal (send "[\".deps\", \"a b/c\"]") '(".deps" "a b/c")))
-      (should (equal (send "[\"x\"]" t) '("x")))
-      (dolist (wrong '("\".deps\"" "null" "{}" "[1]" "[\"\"]" "[\"a\\nb\"]" "[\"a\\nb\\n\"]"))
-        (should (string-match-p "send isn't a list" (cadr (should-error (send wrong t) :type 'user-error))))))))
+(ert-deftest agent-workspace-remote-machines/needs-and-send ()
+  "`needs' and `send', yours in place of the project's; a wrong one is an error.
+Each has a check of its own for what it lists: a command's name, a path."
+  (pcase-dolist (`(,key ,function ,good ,yours ,wrong ,why)
+                 '(("needs" agent-workspace-remote--needs
+                    (("[]") ("[\"emacs\", \"g++\", \"python3.12\"]" "emacs" "g++" "python3.12"))
+                    ("[\"make\"]" "make")
+                    ("\"make\"" "null" "{}" "{\"make\": true}" "[1]" "[\"\"]" "[\"a b\"]" "[\"-v\"]" "[\"a;b\"]"
+                     "[\"/bin/sh\"]" "[\"a\\nb\"]")
+                    "needs aren't a list")
+                   ("send" agent-workspace-remote--send
+                    (("[]") ("[\".deps\", \"a b/c\"]" ".deps" "a b/c"))
+                    ("[\"x\"]" "x")
+                    ("\".deps\"" "null" "{}" "[1]" "[\"\"]" "[\"a\\nb\"]" "[\"a\\nb\\n\"]")
+                    "send isn't a list")))
+    (let ((project (agent-workspace-remote-test-project '(:b (:host "b")))))
+      (cl-flet ((value (json &optional mine)
+                  (agent-workspace-remote-test-list
+                   project (format "{\"version\": 2, \"agents\": [], \"settings\": {\"remote\": {\"%s\": %s}}}" key json) mine)
+                  (funcall function project)))
+        (ert-info ((format "%s: not set" key))
+          (should-not (funcall function project)))
+        (pcase-dolist (`(,json . ,strings) good)
+          (ert-info ((format "%s: %s" key json))
+            (should (equal (value json) strings))))
+        (ert-info ((format "%s: %s, yours" key (car yours)))
+          (should (equal (value (car yours) t) (cdr yours))))
+        (dolist (json wrong)
+          (ert-info ((format "%s: %s, wrong" key json))
+            (should (string-match-p why (cadr (should-error (value json t) :type 'user-error))))))))))
 
 (ert-deftest agent-workspace-remote-machines/in-words ()
   "An entry in words, all of it."

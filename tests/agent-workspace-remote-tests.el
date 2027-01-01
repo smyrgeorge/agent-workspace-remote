@@ -2,9 +2,10 @@
 
 ;;; Commentary:
 
-;; agent-workspace-remote.el: the package loads, Agent workspace with it, its
-;; customization group in Agent workspace's, and its header names what it's
-;; built on.  Each package file has a test file of its own.
+;; agent-workspace-remote.el: what it sets in Agent workspace as it loads, and
+;; undoes unloaded, its customization group in Agent workspace's, and its
+;; header names what it's built on.  Each package file has a test file of its
+;; own.
 
 ;;; Code:
 
@@ -16,24 +17,12 @@
 (defvar agent-workspace-work-elsewhere-functions)
 (defvar agent-workspace-repository-elsewhere-functions)
 
-(ert-deftest agent-workspace-remote/loads-with-agent-workspace ()
-  "The package loads, and Agent workspace with it: it's built on it."
-  (should (featurep 'agent-workspace-remote))
-  (should (featurep 'agent-workspace)))
-
-(ert-deftest agent-workspace-remote/runs-a-flows-commands ()
-  "Loaded, it's what runs a command of a flow on a machine, defined by then."
-  (should (equal (bound-and-true-p agent-workspace-runs-on-function) 'agent-workspace-remote--flow-command))
-  (should (fboundp 'agent-workspace-remote--flow-command)))
-
-(ert-deftest agent-workspace-remote/runs-the-agents ()
-  "Loaded, it's what prepares an agent's place on a machine, defined by then."
-  (should (equal (bound-and-true-p agent-workspace-agent-runs-on-function) 'agent-workspace-remote--agent-place))
-  (should (fboundp 'agent-workspace-remote--agent-place)))
-
 (ert-deftest agent-workspace-remote/a-function-set-before-stays ()
-  "Loaded, it leaves what runs a flow's commands or an agent already.
-It sets it if nil."
+  "Loaded, it's what runs a flow's commands and the agents on a machine.
+Both functions are defined by then.  One set already, yours or another
+package's, stays."
+  (should (fboundp 'agent-workspace-remote--flow-command))
+  (should (fboundp 'agent-workspace-remote--agent-place))
   (cl-letf (((symbol-function 'agent-workspace-pane-add) #'ignore))
     (dolist (case '((nil agent-workspace-remote--flow-command agent-workspace-remote--agent-place) (ignore ignore ignore)))
       (let ((agent-workspace-runs-on-function (car case))
