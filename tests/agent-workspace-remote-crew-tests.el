@@ -138,8 +138,8 @@ WHY, a regexp, is in what's said."
     ("update" "a-1" "--status" "closed") ("update" "--status=closed" "a-1") ("update" "a-1" "-sclosed")
     ("update" "a-1" "-qs" "closed") ("--json" "update" "--title" "x" "a-1" "-s=closed") ("update" "a-1" "--claim")
     ("update" "--priority" "1" "--claim=true" "a-1") ("update" "a-1" "-a" "ada") ("update" "a-1" "--assignee=")
-    ("update" "a-1" "-l" "x") ("update" "a-1" "--set-labels" "x") ("update" "a-1" "--remove-label=x")
-    ("update" "a-1" "--defer" "tomorrow") ("ready" "--claim") ("ready" "-n" "1" "--claim"))
+    ("update" "a-1" "-l" "x") ("update" "a-1" "--add-label" "x") ("update" "a-1" "--set-labels" "x")
+    ("update" "a-1" "--remove-label=x") ("update" "a-1" "--defer" "tomorrow") ("ready" "--claim") ("ready" "-n" "1" "--claim"))
   "What of bd every role but a lead's is denied, however it's written.")
 
 (ert-deftest agent-workspace-remote-crew/denied-to-the-role ()

@@ -191,38 +191,26 @@ In the agent's own worktree, or the operation's folder, with its environment."
 ;; ====== WHAT DOESN'T ======
 
 (defconst agent-workspace-remote-asked-tests--refused
-  '("bd create It --file /etc/hosts" "bd create It --graph /etc/hosts" "bd update a-1 --metadata @/etc/hosts"
-    "bd --db /tmp/x list" "bd -C /tmp list" "bd list --cpu-profile /tmp/x" "bd list --mem-profile=/tmp/x"
-    "bd sql 'drop table issues'" "bd import /etc/hosts" "bd export" "bd restore a-1" "bd config list" "bd hooks install"
-    "bd init" "bd list --frobnicate" "bd frobnicate"
-    "agent-workspace crew-save" "agent-workspace status --project /tmp" "agent-workspace frobnicate"
-    "agent-ui define x '{}'" "agent-ui show '{\"type\":\"log\",\"source\":{\"command\":\"id\"}}'"
-    "agent-ui show '{\"type\":\"panel\",\"children\":[{\"type\":\"log\",\"source\":{\"command\":\"id\"}}]}'"
-    "agent-ui batch '[false,1,{\"op\":\"show\",\"id\":\"x\",\"type\":\"log\",\"source\":{\"command\":\"id\"}}]'"
-    "agent-ui show '{\"type\":\"image\",\"file\":\"/etc/hosts\"}'" "agent-ui show '{\"type\":\"html\",\"file\":\"../x\"}'"
-    "agent-ui show '{\"type\":\"files\",\"files\":[\"/etc/hosts\"]}'"
-    "agent-ui show '{\"type\":\"diff\",\"diff\":\"+++ /etc/hosts\"}'"
+  '("bd sql 'drop table issues'" "bd list --frobnicate"
+    "agent-ui show '{\"type\":\"log\",\"source\":{\"command\":\"id\"}}'"
+    "echo '{\"source\":{}}' | agent-ui show"
+    ;; Outside the worktree.
+    "agent-ui show '{\"type\":\"image\",\"file\":\"/etc/hosts\"}'"
     ;; Denied to every role but a lead's.
-    "bd close a-1" "bd update a-1 --status closed" "bd --json update --title x a-1 -s=closed" "bd ready --claim"
+    "bd close a-1"
     ;; Not by the agent's program, which holds what it's denied by itself.
-    "env -i \"$bin/bd\" close a-1" "env -i sh -c '\"$1\" update a-1 --add-label x' sh \"$bin/bd\"")
-  "Lines that an agent on a machine may not run.")
+    "env -i \"$bin/bd\" close a-1")
+  "Lines that an agent on a machine may not run, one for each way to be refused.
+agent-workspace-remote-crew-tests.el has all that's refused, on no machine.")
 
 (ert-deftest agent-workspace-remote-asked/refused ()
-  "Each danger, what's unknown and what the role is denied: 125, and why.
-Nothing runs here."
+  "Each way to be refused: 125, and why.  Nothing runs here.
+What isn't listed, a source, a file outside, and what the role is denied."
   (agent-workspace-remote-asked-tests--with nil
-    (let* ((end (agent-workspace-remote-asked-tests--there
-                 (concat "bin=$(dirname \"$(command -v bd)\")\n"
-                         "for line do eval \"$line\" 2>said; echo \"$? $(wc -l <said) $line\"; cat said >&2; done"
-                         " ; echo '{\"source\":{}}' | agent-ui show; echo \"= $?\"")
-                 ;; Each a word of its own.
-                 "true"))
-           (end (progn (should (equal (plist-get end :out) "0 0 true\n= 125\n"))
-                       (apply #'agent-workspace-remote-asked-tests--there
-                              (concat "bin=$(dirname \"$(command -v bd)\")\n"
-                                      "for line do eval \"$line\" 2>said; echo \"$? $(wc -l <said) $line\"; cat said >&2; done")
-                              agent-workspace-remote-asked-tests--refused))))
+    (let ((end (apply #'agent-workspace-remote-asked-tests--there
+                      (concat "bin=$(dirname \"$(command -v bd)\")\n"
+                              "for line do eval \"$line\" 2>said; echo \"$? $(wc -l <said) $line\"; cat said >&2; done")
+                      agent-workspace-remote-asked-tests--refused)))
       (should (equal (split-string (plist-get end :out) "\n" t)
                      (mapcar (lambda (line) (concat "125 1 " line)) agent-workspace-remote-asked-tests--refused)))
       (should (string-match-p "bd sql isn't something an agent on a machine may ask for; it may ask for: show, list"
