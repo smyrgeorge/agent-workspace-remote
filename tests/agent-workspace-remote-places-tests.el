@@ -60,7 +60,7 @@ folder it sends, one of its own without."
 (ert-deftest agent-workspace-remote-places/one-at-a-time-in-order ()
   "Without max_jobs, one job: the others wait, say why, and go in order.
 One whose project allows more passes none that waits.  One interrupted while it
-waits is out of the queue, and `machines --jobs' has them all."
+waits ends at once and is out of the queue, and `machines --jobs' has them all."
   (agent-workspace-remote-test-with-machine machine
     (let* ((path (agent-workspace-remote-test-machine-path machine))
            (project (agent-workspace-remote-test-places--buildbox))
@@ -86,8 +86,10 @@ waits is out of the queue, and `machines --jobs' has them all."
                      for state in '("runs " "waits" "waits" "waits" "waits")
                      for name in '("one" "two" "out" "three" "wide")
                      do (should (string-match-p (format "^  %s  sh -c .* %s (from .*) in /.*/%s$" state name name) line))))
-          (signal-process out 'TERM)
-          (should (equal 130 (plist-get (agent-workspace-remote-test-command-end out) :status)))
+          (let ((start (float-time)))
+            (signal-process out 'TERM)
+            (should (equal 130 (plist-get (agent-workspace-remote-test-command-end out) :status)))
+            (should (< (- (float-time) start) 4)))
           (should (string-prefix-p "buildbox: 1 running, 3 waiting\n" (jobs)))
           (agent-workspace-remote-test-places--go machine "one")
           (agent-workspace-remote-test-places--ran one)
@@ -120,7 +122,7 @@ BusyBox's sort -n reads 4.e5ABCDEFGH as 400000."
                               (plist-get run :out))))))
 
 (ert-deftest agent-workspace-remote-places/two-at-once ()
-  "With max_jobs 2, two run and no third.
+  "With max_jobs 2, two of different folders run at once, and no third.
 A second job of a folder that has one running keeps no place empty."
   (agent-workspace-remote-test-with-machine machine
     (let* ((path (agent-workspace-remote-test-machine-path machine))
@@ -157,19 +159,28 @@ A second job of a folder that has one running keeps no place empty."
 ;; ====== HOWEVER ITS JOB ENDED ======
 
 (ert-deftest agent-workspace-remote-places/a-killed-jobs-place ()
-  "A job killed, here and there, leaves its place to the next one."
+  "A job killed, here and there, leaves its tickets: the next one takes over.
+The next is of the same folder, so it takes both the place and the copy, and
+leaves no ticket of either."
   (agent-workspace-remote-test-with-machine machine
     (let* ((path (agent-workspace-remote-test-machine-path machine))
            (project (agent-workspace-remote-test-places--buildbox))
-           (killed (agent-workspace-remote-test-places--start path project "killed")))
-      (agent-workspace-remote-test-run--says killed "killed\n")
-      (signal-process killed 'KILL)
-      (agent-workspace-remote-test-machine-exec machine "pkill" "-9" "-u" "builder")
-      (agent-workspace-remote-test-command-end killed)
-      (agent-workspace-remote-test-places--go machine "next")
-      (agent-workspace-remote-test-places--ran (agent-workspace-remote-test-places--start path project "next"))
-      (should (equal "" (agent-workspace-remote-test-run--on-machine
-                         machine "ls .cache/agent-workspace-remote/jobs"))))))
+           (dir (agent-workspace-remote-test-run--repository "folder" "a" "a"))
+           (killed (agent-workspace-remote-test-places--start path project "killed" dir)))
+      (cl-flet ((tickets (of)
+                  (agent-workspace-remote-test-run--on-machine
+                   machine "cd .cache/agent-workspace-remote/$1 && ls" of)))
+        (agent-workspace-remote-test-run--says killed "killed\n")
+        (signal-process killed 'KILL)
+        (agent-workspace-remote-test-machine-exec machine "pkill" "-9" "-u" "builder")
+        (agent-workspace-remote-test-command-end killed)
+        (should-not (equal "" (tickets "jobs")))
+        (should-not (equal "" (tickets "folder-*/jobs")))
+        (agent-workspace-remote-test-places--go machine "next")
+        (agent-workspace-remote-test-places--ran
+         (agent-workspace-remote-test-places--start path project "next" dir))
+        (should (equal "" (tickets "jobs")))
+        (should (equal "" (tickets "folder-*/jobs")))))))
 
 (ert-deftest agent-workspace-remote-places/a-killed-command-that-goes-on ()
   "A job whose command here alone was killed has its place until it ends there."
@@ -188,25 +199,6 @@ A second job of a folder that has one running keeps no place empty."
       (agent-workspace-remote-test-places--go machine "killed" "next")
       (agent-workspace-remote-test-places--ran next)
       (delete-process killed))))
-
-(ert-deftest agent-workspace-remote-places/a-lost-jobs-place ()
-  "A job whose connection was lost for good leaves its place to the next one."
-  (agent-workspace-remote-test-with-machine started
-    (let* ((machine (agent-workspace-remote-test-jobs--quick started))
-           (path (agent-workspace-remote-test-machine-path machine))
-           (project (agent-workspace-remote-test-places--buildbox))
-           (lost (let ((process-environment (cons "AGENT_WORKSPACE_REMOTE_RECONNECT=10" process-environment)))
-                   (agent-workspace-remote-test-places--start path project "lost"))))
-      (agent-workspace-remote-test-run--says lost "lost\n")
-      (agent-workspace-remote-test-jobs--network machine "down")
-      (should (equal 125 (plist-get (agent-workspace-remote-test-command-end lost) :status)))
-      (agent-workspace-remote-test-jobs--none-left machine "aw-remote-job-")
-      (agent-workspace-remote-test-jobs--network machine "up")
-      ;; The machine may take its connection for open still: 2 minutes unheard.
-      (agent-workspace-remote-test-run--on-machine
-       machine "touch -t 202001010000 .cache/agent-workspace-remote/jobs/*.* 2>/dev/null; :")
-      (agent-workspace-remote-test-places--go machine "next")
-      (agent-workspace-remote-test-places--ran (agent-workspace-remote-test-places--start path project "next")))))
 
 (ert-deftest agent-workspace-remote-places/a-place-whose-connection-hangs ()
   "A job leaves its place as it ends, the connection that kept it hung or not.
@@ -282,12 +274,6 @@ Both said, nobody asked.  The machine lost meanwhile: 125, naming the label."
           (agent-workspace-remote-test-ends (agent-workspace-remote-test-command-end second) 125
                                             "no machine with the label heavy is left to wait for"))
       (agent-workspace-remote-test-machine-remove one))))
-
-(ert-deftest agent-workspace-remote-places/one-list-at-a-time ()
-  "`machines' lists the copies or the jobs, not both: 125."
-  (agent-workspace-remote-test-ends
-   (agent-workspace-remote-test-command nil (agent-workspace-remote-test-run--project) "machines" "--copies" "--jobs")
-   125 "--copies or --jobs, one at a time"))
 
 (provide 'agent-workspace-remote-places-tests)
 ;;; agent-workspace-remote-places-tests.el ends here

@@ -244,7 +244,8 @@ Asked again once the entry changes; refused, it ends with 125."
 ;; ====== MACHINES ======
 
 (ert-deftest agent-workspace-remote-request/machines ()
-  "`machines' prints them as JSON, those with a label too; it asks nobody."
+  "`machines' prints them as JSON, those with a label too; it asks nobody.
+Used wrongly, as with both --copies and --jobs: 125, saying why."
   (let ((project (agent-workspace-remote-test-project
                   '(:one (:host "host-one" :labels ["linux" "heavy"] :max_jobs 1 :max_agents 3 :timeout_minutes 30)
                     :two (:host "host-two") :bad (:port 1))))
@@ -271,7 +272,8 @@ Asked again once the entry changes; refused, it ends with 125."
       (should-not (agent-workspace-questions project)))
     (should-not (agent-workspace-remote-test-request--connected ssh))
     (pcase-dolist (`(,why . ,args) '(("unknown argument \"heavy\"" "heavy") ("give it a value" "--on")
-                                     ("a label is of letters" "--on" "a b") ("no such folder" "--project" "nowhere")))
+                                     ("a label is of letters" "--on" "a b") ("no such folder" "--project" "nowhere")
+                                     ("--copies or --jobs, one at a time" "--copies" "--jobs")))
       (let ((run (apply #'agent-workspace-remote-test-command nil project "machines" args)))
         (should (equal (plist-get run :status) 125))
         (should (string-match-p why (plist-get run :err)))))))

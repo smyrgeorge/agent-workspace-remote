@@ -2,9 +2,11 @@
 
 ;;; Commentary:
 
-;; A copy for each folder, one job at a time in it, a dead job's place taken,
+;; A copy for each folder, one job at a time in it, a silent job's place taken,
 ;; the copies of folders that are gone removed and nothing else, and
 ;; `machines --copies'.  On a container: agent-workspace-remote-test-machine.el.
+;; A killed job's copy, and several jobs at once: with the places, which go by
+;; the same tickets (agent-workspace-remote-places-tests.el).
 
 ;;; Code:
 
@@ -37,23 +39,6 @@ With OLD, it hasn't been heard of for long."
 
 ;; ====== ONE JOB AT A TIME ======
 
-(ert-deftest agent-workspace-remote-copies/two-folders-at-once ()
-  "Two folders have two copies, and their jobs run at the same time.
-Each job ends only once the other runs."
-  (let* ((machine (agent-workspace-remote-test-machine))
-         (script "touch \"$HOME/$1\"; until [ -e \"$HOME/$2\" ]; do sleep 0.1; done; pwd; cat name")
-         (runs (mapcar (lambda (names)
-                         (agent-workspace-remote-test-run--start
-                          machine (agent-workspace-remote-test-run--repository "project" "name" (car names))
-                          "--" "sh" "-c" script "sh" (car names) (cadr names)))
-                       '(("meet-one" "meet-two") ("meet-two" "meet-one"))))
-         (ends (mapcar #'agent-workspace-remote-test-command-end runs)))
-    (dolist (end ends) (agent-workspace-remote-test-ends end 0))
-    (should (string-suffix-p "\nmeet-one" (plist-get (car ends) :out)))
-    (should (string-suffix-p "\nmeet-two" (plist-get (cadr ends) :out)))
-    (should-not (equal (car (split-string (plist-get (car ends) :out) "\n"))
-                       (car (split-string (plist-get (cadr ends) :out) "\n"))))))
-
 (ert-deftest agent-workspace-remote-copies/one-folder-one-job ()
   "A second job of a folder waits for the first, saying for what.
 It has the files as they are once it has the copy."
@@ -73,62 +58,6 @@ It has the files as they are once it has the copy."
       (agent-workspace-remote-test-ends (agent-workspace-remote-test-command-end first) 0)
       (let ((end (agent-workspace-remote-test-command-end second)))
         (should (equal (list 0 "before after new") (list (plist-get end :status) (plist-get end :out))))))))
-
-(ert-deftest agent-workspace-remote-copies/several-wait ()
-  "Of several jobs of a folder started at once, no two run together."
-  (let* ((machine (agent-workspace-remote-test-machine))
-         (dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
-         (runs (cl-loop repeat 4 collect
-                        (agent-workspace-remote-test-run--start
-                         machine dir "--" "sh" "-c"
-                         "mkdir alone || exit 9; sleep 0.5; rmdir alone; echo ran >>all; wc -l <all"))))
-    (let ((ends (mapcar #'agent-workspace-remote-test-command-end runs)))
-      (should (equal (mapcar (lambda (end) (plist-get end :status)) ends) '(0 0 0 0)))
-      (should (equal (sort (mapcar (lambda (end) (string-to-number (plist-get end :out))) ends) #'<)
-                     '(1 2 3 4))))))
-
-(ert-deftest agent-workspace-remote-copies/a-killed-jobs-place ()
-  "A job killed, here and there, leaves its ticket: the next one takes over."
-  (let* ((machine (agent-workspace-remote-test-machine))
-         (dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
-         (run (agent-workspace-remote-test-run--start machine dir "--" "sh" "-c" "pwd; sleep 300")))
-    (agent-workspace-remote-test-run--says run "files\n")
-    (let ((copy (file-name-directory (with-current-buffer (process-buffer run) (string-trim (buffer-string))))))
-      (signal-process run 'KILL)
-      (agent-workspace-remote-test-machine-exec machine "pkill" "-9" "-u" "builder")
-      (agent-workspace-remote-test-command-end run)
-      (should-not (equal "" (agent-workspace-remote-test-run--on-machine machine "ls \"$1/jobs\"" copy)))
-      (should (equal (agent-workspace-remote-test-run--there dir nil "cat" "a") "a"))
-      (should (equal "" (agent-workspace-remote-test-run--on-machine machine "ls \"$1/jobs\"" copy))))))
-
-(ert-deftest agent-workspace-remote-copies/killed-here-running-there ()
-  "A job whose command here was killed has the copy until it ends there."
-  (let* ((machine (agent-workspace-remote-test-machine))
-         (dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
-         (run (agent-workspace-remote-test-run--start
-               machine dir "--" "sh" "-c"
-               "echo started; until [ -e \"$HOME/killed-go\" ]; do sleep 0.1; done; echo done >made")))
-    (agent-workspace-remote-test-run--says run "started")
-    (signal-process run 'KILL)
-    (let ((next (agent-workspace-remote-test-run--start machine dir "--" "cat" "made")))
-      (agent-workspace-remote-test-wait
-       (lambda () (string-match-p "waiting for another job" (agent-workspace-remote-test-command-err next)))
-       "The next one didn't wait")
-      ;; One interrupted while it waits ends at once, and keeps no place.
-      (let ((interrupted (agent-workspace-remote-test-run--start machine dir "--" "true")))
-        (agent-workspace-remote-test-wait
-         (lambda () (string-match-p "waiting for another job" (agent-workspace-remote-test-command-err interrupted)))
-         "The interrupted one didn't wait")
-        (let ((start (float-time)))
-          (signal-process interrupted 'TERM)
-          (should (equal (plist-get (agent-workspace-remote-test-command-end interrupted) :status) 130))
-          (should (< (- (float-time) start) 4))))
-      ;; Longer than a connection without its command takes to end.
-      (sleep-for 6)
-      (should (process-live-p next))
-      (agent-workspace-remote-test-run--on-machine machine "touch killed-go")
-      (should (equal (plist-get (agent-workspace-remote-test-command-end next) :out) "done\n")))
-    (delete-process run)))
 
 (ert-deftest agent-workspace-remote-copies/a-silent-jobs-place ()
   "A job not heard of for minutes, its connection still open there: taken over."
@@ -153,7 +82,8 @@ It has the files as they are once it has the copy."
 (ert-deftest agent-workspace-remote-copies/of-a-folder-that-is-gone ()
   "The next job on the machine removes the copy of a folder that's gone.
 Not one without the marker, a link to one, another computer's, one whose
-name isn't its folder's, or one that a job has."
+name isn't its folder's, or one that a job has.  Each folder has a copy of its
+own."
   (let* ((machine (agent-workspace-remote-test-machine))
          (stays (agent-workspace-remote-test-run--repository "stays" "a" "a"))
          (dirs (cl-loop for name in '("gone" "unmarked" "linked" "elsewhere" "busy")
