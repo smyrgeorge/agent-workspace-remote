@@ -76,6 +76,14 @@ done
 "
   "The agent, a script for sh.")
 
+(defconst agent-workspace-remote-test-crew--seconds 180
+  "How long an agent's turn, or its way home, may take at most.
+A turn syncs each of its worktrees before and after, with a command of its
+own: one with three took over 60 seconds with the whole suite running.
+Home once its connection is lost: 13 seconds, then its work is tried to be
+brought back 3 times, 2 seconds apart.  Each takes up to 20 to see that the
+machine is away: `connect' in bin/agent-workspace-remote.")
+
 (defvar agent-workspace-remote-test-crew--machine nil "The machine, while a test runs.")
 
 (defun agent-workspace-remote-test-crew--install (machine)
@@ -133,10 +141,7 @@ Its machine is trusted, unless BODY starts with :not-trusted."
   (condition-case nil
       (agent-workspace-remote-test-wait
        (lambda () (car (memq (agent-workspace-agent-state agent) states))) "its state"
-       ;; Home once its connection is lost: 13 seconds, then its work is tried to
-       ;; be brought back 3 times, 2 seconds apart.  Each takes up to 20 to see
-       ;; that the machine is away: `connect' in bin/agent-workspace-remote.
-       (when (memq 'home states) 100))
+       agent-workspace-remote-test-crew--seconds)
     (ert-test-failed
      (ert-fail (list "not in its state" (agent-workspace-agent-state agent) (agent-workspace-agent-error agent)
                      (agent-workspace-remote-test-crew--session agent))))))
@@ -233,7 +238,7 @@ Yours of ui is {worktree:ui}, and of flow {worktree:flow}.
     (agent-workspace-give-issue agent issue "The lexer" "task")
     (agent-workspace-remote-test-wait
      (lambda () (string-search (concat "Work on " issue) (agent-workspace-remote-test-crew--there "cat prompts 2>/dev/null; true")))
-     "its prompt")
+     "its prompt" agent-workspace-remote-test-crew--seconds)
     (agent-workspace-remote-test-crew--in agent 'done 'desk 'stuck 'hand)
     issue))
 
