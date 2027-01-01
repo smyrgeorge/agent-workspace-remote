@@ -22,19 +22,6 @@
 
 ;; ====== BOTH WAYS ======
 
-(ert-deftest agent-workspace-remote-worktree/git-works-there ()
-  "git status, diff and commit work there, and main is there to compare with."
-  (let* ((machine (agent-workspace-remote-test-machine))
-         (dir (agent-workspace-remote-test-worktree--new "a" "a\n"))
-         (folder (agent-workspace-remote-test-worktree--send machine dir)))
-    (agent-workspace-remote-test-worktree--same machine dir folder)
-    (should (equal (agent-workspace-remote-test-worktree--there
-                    machine folder
-                    "echo b >>a; git status --short; git diff --stat | tail -n 1; git commit -q -a -m Work; git diff --name-only main...HEAD; git log -1 --format='%an %ae %s'; git branch --show-current")
-                   (concat "M a\n 1 file changed, 1 insertion(+)\na\nSomebody somebody@example.com Work\nagent")))
-    (agent-workspace-remote-test-worktree--bring machine dir)
-    (should (string-search "Somebody Work" (agent-workspace-remote-test-worktree--same machine dir folder)))))
-
 (ert-deftest agent-workspace-remote-worktree/there ()
   "All that a worktree can have goes there, over what was there before."
   (let* ((machine (agent-workspace-remote-test-machine))
@@ -53,11 +40,17 @@
     (should-not (string-match-p "Second\\|new" (agent-workspace-remote-test-worktree--same machine dir folder)))))
 
 (ert-deftest agent-workspace-remote-worktree/and-back ()
-  "All that an agent can do there comes back; what git ignores stays there."
+  "All that an agent can do there comes back; what git ignores stays there.
+Its commit there is on the branch here, by the author here, and main is there
+to compare with."
   (let* ((machine (agent-workspace-remote-test-machine))
          (dir (apply #'agent-workspace-remote-test-worktree--new agent-workspace-remote-test-worktree--files))
          (folder (agent-workspace-remote-test-worktree--send machine dir)))
     (agent-workspace-remote-test-worktree--there machine folder agent-workspace-remote-test-worktree--work)
+    (should (equal (agent-workspace-remote-test-worktree--there
+                    machine folder
+                    "git log -1 --format='%an %ae'; git diff --name-only main...HEAD; git branch --show-current")
+                   "Somebody somebody@example.com\nchanged\nagent"))
     (agent-workspace-remote-test-run--write dir "mine.log" "mine")
     (agent-workspace-remote-test-worktree--bring machine dir)
     (let ((state (agent-workspace-remote-test-worktree--same machine dir folder)))

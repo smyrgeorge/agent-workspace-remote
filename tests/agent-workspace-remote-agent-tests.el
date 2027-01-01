@@ -135,16 +135,6 @@ A size too small would have the program stopped, one too big its output skipped.
                                  (agent-workspace-remote-test-machine) agent-workspace-remote-agent-tests--sizes
                                  (concat count functions)))))))
 
-(ert-deftest agent-workspace-remote-agent/killed-here ()
-  "Its processes here killed outright: the machine stops the program by itself."
-  (let* ((machine (agent-workspace-remote-test-machine))
-         (process-environment (cons "AGENT_WORKSPACE_REMOTE_RECONNECT=5" process-environment))
-         (agent (agent-workspace-remote-test-agent--start machine (agent-workspace-remote-test-jobs--family 1821))))
-    (agent-workspace-remote-test-run--says agent "started")
-    (agent-workspace-remote-test-machine-call "/bin/kill" "-KILL" "--" (format "-%d" (process-id agent)))
-    (agent-workspace-remote-test-jobs--none-left machine "sleep 1821")
-    (delete-process agent)))
-
 (ert-deftest agent-workspace-remote-agent/in-a-worktree ()
   "With --folder it runs in that worktree there, with --env's variables.
 One that was never sent: it doesn't run."

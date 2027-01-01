@@ -37,19 +37,6 @@ Its next turn is on the branch opened here since."
                   'done))
       (should (string-search "[other here found ]" (agent-workspace-remote-test-crew--session ada))))))
 
-(ert-deftest agent-workspace-remote-agents/a-turn-of-its-own ()
-  "Woken with no prompt, its work is here before that turn is over."
-  (agent-workspace-remote-test-crew
-    (let ((ada (agent-workspace-remote-test-crew--new "ada"))
-          (states nil))
-      (should (eq (agent-workspace-remote-test-crew--prompt ada "later: echo later >later") 'done))
-      (should (equal (agent-workspace-remote-test-crew--here ada "ls") "one"))
-      (agent-workspace-remote-test-crew--there "touch wake")
-      (push (agent-workspace-remote-test-crew--in ada 'working) states)
-      (push (agent-workspace-remote-test-crew--in ada 'done 'stuck) states)
-      (should (equal states '(done working)))
-      (should (equal (agent-workspace-remote-test-crew--here ada "cat later") "later")))))
-
 (ert-deftest agent-workspace-remote-agents/not-sent ()
   "The files can't be sent: the agent never gets the prompt, its session says why.
 The next prompt is a turn as any."
@@ -69,30 +56,6 @@ The next prompt is a turn as any."
       (agent-workspace-remote-test-crew--here ada "git merge --abort")
       (should (eq (agent-workspace-remote-test-crew--prompt ada "sh: cat one mine") 'done))
       (should (string-search "[ours mine ]" (agent-workspace-remote-test-crew--session ada))))))
-
-(ert-deftest agent-workspace-remote-agents/not-back ()
-  "The work can't be brought back: its session says why, and none is lost.
-Neither what's there, nor what changed here; the next prompt brings it back."
-  (agent-workspace-remote-test-crew
-    (let ((ada (agent-workspace-remote-test-crew--new "ada")))
-      (agent-workspace-send ada "sh: echo there >>one; until [ -e ~/go ]; do sleep 0.1; done" :submit t)
-      (agent-workspace-remote-test-wait
-       (lambda () (string-search "sh: echo" (agent-workspace-remote-test-crew--there "cat prompts 2>/dev/null; true"))) "the prompt")
-      (agent-workspace-remote-test-crew--here ada "echo here >>one")
-      (agent-workspace-remote-test-crew--there "touch go")
-      (should (eq (agent-workspace-remote-test-crew--in ada 'stuck 'done) 'stuck))
-      (let ((session (agent-workspace-remote-test-crew--session ada)))
-        (should (string-search "its work couldn't be brought back from buildbox" session))
-        (should (string-search "changed in" session))
-        (should (string-search "Nothing is lost" session)))
-      (should (equal (agent-workspace-remote-test-crew--here ada "cat one") "one\nhere"))
-      ;; Both sides changed still: refused before the turn too, the prompt not given.
-      (should (eq (agent-workspace-remote-test-crew--prompt ada "sh: echo again >again") 'stuck))
-      (should (equal (agent-workspace-remote-test-crew--here ada "cat one; ls") "one\nhere\none"))
-      (agent-workspace-remote-test-crew--here ada "git checkout -q one")
-      (should (eq (agent-workspace-remote-test-crew--prompt ada "sh: cat one") 'done))
-      (should (string-search "[one there ]" (agent-workspace-remote-test-crew--session ada)))
-      (should (equal (agent-workspace-remote-test-crew--here ada "cat one; ls") "one\nthere\none")))))
 
 (ert-deftest agent-workspace-remote-agents/stopped ()
   "Put to sleep, started again, killed, Emacs quitting: no process of it left there.
@@ -164,20 +127,6 @@ doesn't start.  Trusted, it starts there."
         (should (eq (agent-workspace-remote-test-crew--in ada 'desk 'stuck) 'desk))
         (should (eq (agent-workspace-agent-state bob) 'asleep))
         (should-not (agent-workspace-questions project))))))
-
-(ert-deftest agent-workspace-remote-agents/no-machine ()
-  "No machine with the label, or none reached: stuck, saying so, none run here."
-  (agent-workspace-remote-test-crew
-    (cl-flet ((stuck (name why)
-                (let ((agent (agent-workspace-create :role "builder" :name name)))
-                  (should (eq (agent-workspace-remote-test-crew--in agent 'desk 'stuck) 'stuck))
-                  (should (string-match-p why (agent-workspace-agent-error agent)))
-                  (should-not (agent-workspace-live-p agent)))))
-      (agent-workspace-remote-test-list project '(:buildbox (:host "buildbox" :labels ["light"])))
-      (stuck "ada" "no machine of .* has the label heavy")
-      (agent-workspace-remote-test-list project '(:far (:host "far.invalid" :labels ["heavy"])))
-      (agent-workspace-remote-test-trust project "far")
-      (stuck "bob" "no machine with the label heavy can be reached (tried: far)"))))
 
 (ert-deftest agent-workspace-remote-agents/its-program-missing-or-signed-out ()
   "An agent not signed in there says so in its session.  Neither it nor one

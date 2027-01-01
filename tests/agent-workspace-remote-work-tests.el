@@ -216,7 +216,8 @@ It's back before the agent of that name starts there."
 
 (ert-deftest agent-workspace-remote-work/with-no-prompt ()
   "While a command that it left running goes on there, and in a turn that it
-started by itself, its work may be there; once that's back, no more."
+started by itself, its work may be there; once that's back, no more.
+The work of a turn of its own is here as soon as that turn is over."
   (agent-workspace-remote-work-tests--with
     (let ((ada (agent-workspace-remote-test-crew--new "ada")))
       (cl-flet ((left (expected what)
@@ -233,9 +234,10 @@ started by itself, its work may be there; once that's back, no more."
         (left nil "its turn's work is back")
         (agent-workspace-remote-test-crew--there "touch wake")
         (agent-workspace-remote-test-crew--in ada 'working)
-        (agent-workspace-remote-test-crew--in ada 'done 'stuck)
-        (left nil "its own turn's work is back")
-        (should (equal (agent-workspace-remote-test-crew--here ada "cat own") "own"))))))
+        (should (eq (agent-workspace-remote-test-crew--in ada 'done 'stuck) 'done))
+        ;; At once: nothing is waited for.
+        (should (equal (agent-workspace-remote-test-crew--here ada "cat own") "own"))
+        (left nil "its own turn's work is back")))))
 
 ;; ====== BROUGHT BACK, OR GIVEN UP ======
 
