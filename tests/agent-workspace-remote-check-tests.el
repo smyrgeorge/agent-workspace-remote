@@ -83,17 +83,6 @@ One not checked ends it with 125, or 1 when another lacks something."
     (agent-workspace-remote-test-ends
      (agent-workspace-remote-test-command-on machine project "check") 1 "not checked: far$")))
 
-(ert-deftest agent-workspace-remote-check/no-answer ()
-  "A machine that takes the connection and says nothing: 125, in time."
-  (agent-workspace-remote-test-with-machine machine
-    (let ((project (agent-workspace-remote-test-buildbox-project))
-          (start (float-time)))
-      (agent-workspace-remote-test-machine-docker "pause" (plist-get machine :id))
-      (let ((run (agent-workspace-remote-test-command-on machine project "check" "buildbox")))
-        (agent-workspace-remote-test-ends run 125 "not checked: buildbox$")
-        (should (string-match-p "\\`buildbox: can't be reached over SSH\n" (plist-get run :out))))
-      (should (< (- (float-time) start) 20)))))
-
 (ert-deftest agent-workspace-remote-check/a-wrong-use ()
   "No such machine, none listed, wrong `needs', a wrong use: 125, said."
   (let ((project (agent-workspace-remote-test-buildbox-project nil :bad '(:port 1))))

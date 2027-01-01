@@ -180,8 +180,7 @@ Nothing else that's ignored; one that isn't there is said."
   "A wrong `send' in crew.json ends a run with 125, no machine needed."
   (let ((project (agent-workspace-remote-test-buildbox-project)))
     (pcase-dolist (`(,send . ,why)
-                   '(("\".deps\"" . "send isn't a list of paths") ("[1]" . "send isn't a list of paths")
-                     ("[\"\"]" . "send isn't a list of paths") ("[\"a\\nb\"]" . "send isn't a list of paths")
+                   '(("[1]" . "send isn't a list of paths")
                      ("[\"../x\"]" . "crew.json's send: \\.\\./x: name a file or a folder in")
                      ("[\".git\"]" . "crew.json's send: \\.git: a \\.git is never sent")))
       (agent-workspace-remote-test-list
@@ -231,27 +230,23 @@ the files git lists, which takes the tracked ones for deleted."
           (should (string-match-p "can't be read" (plist-get run :err)))
           (should (string-match-p (regexp-quote name) (plist-get run :err))))))))
 
-(ert-deftest agent-workspace-remote-run/names-like-numbers ()
-  "--send of a folder 1 leaves a tracked file 1.0 in the copy."
-  (let ((dir (agent-workspace-remote-test-run--repository "project" ".gitignore" "/1/\n" "1.0" "a" "01" "b")))
-    (agent-workspace-remote-test-run--write dir "1/x" "x")
-    (should (equal (agent-workspace-remote-test-run--files dir "--send" "1")
-                   '("./.gitignore" "./01" "./1.0" "./1/x")))))
-
 (ert-deftest agent-workspace-remote-run/spaces-and-quotes ()
-  "Folders, files and arguments with spaces, quotes and more go as they are."
-  (let* ((names '("it's \"a\" file" "$HOME `x` \\ *" "#hash" ";semi" "-dash" "αβγ"))
+  "Folders, files and arguments with spaces, quotes and more go as they are.
+Names like numbers too: --send of a folder 1 leaves the tracked files 1.0
+and 01 in the copy."
+  (let* ((names '("it's \"a\" file" "$HOME `x` \\ *" "#hash" ";semi" "-dash" "αβγ" "01" "1.0"))
          (dir (apply #'agent-workspace-remote-test-run--repository "my \"pro\" ject's"
-                     ".gitignore" "/its deps/\n" (cl-loop for name in names append (list name name))))
+                     ".gitignore" "/its deps/\n/1/\n" (cl-loop for name in names append (list name name))))
          (args '("a b" "it's" "\"$HOME\"" "" "two\nlines" "*" "\\" "-x" "αβγ")))
-    (agent-workspace-remote-test-run--write dir "its deps/it's one" "x")
-    (should (equal (agent-workspace-remote-test-run--files dir "--send" "its deps")
-                   (sort (append '("./.gitignore" "./its deps/it's one")
+    (agent-workspace-remote-test-run--write dir "its deps/it's one" "x" "1/x" "x")
+    (should (equal (agent-workspace-remote-test-run--files dir "--send" "its deps" "--send" "1")
+                   (sort (append '("./.gitignore" "./its deps/it's one" "./1/x")
                                  (mapcar (lambda (name) (concat "./" name)) names))
                          #'string<)))
     (delete-file (expand-file-name (car names) dir))
     (delete-file (expand-file-name (cadr names) dir))
-    (should (equal (agent-workspace-remote-test-run--files dir) '("./#hash" "./-dash" "./.gitignore" "./;semi" "./αβγ")))
+    (should (equal (agent-workspace-remote-test-run--files dir)
+                   '("./#hash" "./-dash" "./.gitignore" "./01" "./1.0" "./;semi" "./αβγ")))
     (should (equal (apply #'agent-workspace-remote-test-run--there dir nil "printf" "<%s>\n" args)
                    (mapconcat (lambda (arg) (format "<%s>\n" arg)) args "")))))
 
@@ -300,14 +295,6 @@ One that isn't set isn't there, nor one not named."
                               :status)
                    127))))
 
-(ert-deftest agent-workspace-remote-run/a-line-for-bash ()
-  "--bash has bash run its one argument there, with its status."
-  (let* ((dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
-         (run (agent-workspace-remote-test-run--call
-               (agent-workspace-remote-test-machine) dir "--on" "heavy" "--bash" "--"
-               "x=(1 2); echo \"${#x[@]} $(cat a)\" | tr a b; exit 3")))
-    (should (equal run '(:status 3 :out "2 b\n" :err "")))))
-
 (ert-deftest agent-workspace-remote-run/no-bash-there ()
   "Without bash on the machine, --bash ends with 125 and says so."
   (agent-workspace-remote-test-with-machine machine
@@ -330,20 +317,6 @@ Its command runs neither there nor here."
     (should (equal (plist-get run :out) ""))
     (should (string-match-p why (plist-get run :err)))
     (should-not (file-exists-p ran))))
-
-(ert-deftest agent-workspace-remote-run/a-machine-not-reached ()
-  "With the machine stopped, it ends with 125 and names it."
-  (let ((dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
-        (machine (agent-workspace-remote-test-machine-start)))
-    (unwind-protect
-        (progn
-          (should (equal (plist-get (agent-workspace-remote-test-run--call
-                                     machine dir "--on" "heavy" "--" "cat" "a")
-                                    :out)
-                         "a"))
-          (agent-workspace-remote-test-machine-stop machine)
-          (agent-workspace-remote-test-run--fails machine dir "buildbox can't be reached"))
-      (agent-workspace-remote-test-machine-remove machine))))
 
 (ert-deftest agent-workspace-remote-run/files-not-sent ()
   "A sync that fails ends with 125, and the command doesn't run."

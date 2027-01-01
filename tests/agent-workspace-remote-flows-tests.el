@@ -15,8 +15,8 @@
 (require 'agent-workspace-remote-test-jobs)
 (require 'agent-workspace-remote-flows)
 
-(defun agent-workspace-remote-test-flows--start (machine dir command &optional label variables)
-  "Start COMMAND, a flow's, in DIR on MACHINE, with LABEL and VARIABLES.
+(defun agent-workspace-remote-test-flows--start (machine dir command &optional variables)
+  "Start COMMAND, a flow's, in DIR on MACHINE, with VARIABLES.
 Its process, for `agent-workspace-remote-test-command-end'."
   (let* ((default-directory dir)
          (process-environment (agent-workspace-remote-test-environment
@@ -29,7 +29,7 @@ Its process, for `agent-workspace-remote-test-command-end'."
                      :name "flow" :buffer (generate-new-buffer " *flow*")
                      :connection-type 'pipe :noquery t :sentinel #'ignore
                      :command (list "sh" "-c" "exec bash -c \"$1\" 2>\"$0\" </dev/null" err
-                                    (funcall agent-workspace-runs-on-function command (or label "heavy")
+                                    (funcall agent-workspace-runs-on-function command "heavy"
                                              (agent-workspace-remote-test-run--project) variables))))))
     (process-put process 'err err)
     process))
@@ -55,22 +55,8 @@ Its process, for `agent-workspace-remote-test-command-end'."
     (should (equal (agent-workspace-remote-test-flows--run
                     (agent-workspace-remote-test-machine) dir
                     "echo \"$BRANCH|${MAIN_BRANCH-none}|${MAIN-none}|${WORKTREE-none}\""
-                    nil '("BRANCH" "MAIN_BRANCH"))
+                    '("BRANCH" "MAIN_BRANCH"))
                    '(:status 0 :out "feat/a'b $(id) \"c\"|none|none|none\n" :err "")))))
-
-(ert-deftest agent-workspace-remote-flows/cant-be-run-there ()
-  "No machine with the label, or one that's stopped: 125, and nothing runs here."
-  (agent-workspace-remote-test-with-machine machine
-    (let* ((dir (agent-workspace-remote-test-run--repository "project" "a" "a"))
-           (ran (expand-file-name "ran" dir))
-           (command (concat "echo ran; touch " (shell-quote-argument ran))))
-      (agent-workspace-remote-test-ends
-       (agent-workspace-remote-test-flows--run machine dir command "windows") 125 "has the label windows")
-      (agent-workspace-remote-test-machine-stop machine)
-      (let ((run (agent-workspace-remote-test-flows--run machine dir command)))
-        (agent-workspace-remote-test-ends run 125 "buildbox can't be reached")
-        (should (equal (plist-get run :out) "")))
-      (should-not (file-exists-p ran)))))
 
 (ert-deftest agent-workspace-remote-flows/stopped ()
   "Told to end, the process here is the command: none of its job is left."

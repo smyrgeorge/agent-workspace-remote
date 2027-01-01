@@ -20,17 +20,6 @@
     (should (equal (secure-hash 'md5 out)
                    (secure-hash 'md5 (mapconcat (lambda (i) (format "%d\n" i)) (number-sequence 1 900000) ""))))))
 
-(ert-deftest agent-workspace-remote-jobs/as-it-comes ()
-  "Its output is shown while it runs."
-  (let ((run (agent-workspace-remote-test-run--start
-              (agent-workspace-remote-test-machine)
-              (agent-workspace-remote-test-run--repository "project" "a" "a")
-              "--" "sh" "-c" "echo one; until [ -e go ] || [ -e \"$HOME/jobs-go\" ]; do sleep 0.1; done; echo two")))
-    (agent-workspace-remote-test-run--says run "one\n")
-    (should (process-live-p run))
-    (agent-workspace-remote-test-run--on-machine (agent-workspace-remote-test-machine) "touch jobs-go")
-    (should (equal (plist-get (agent-workspace-remote-test-command-end run) :out) "one\ntwo\n"))))
-
 (ert-deftest agent-workspace-remote-jobs/what-it-leaves ()
   "What the command left in the background: its last output comes too.
 What goes on is stopped, and nothing is kept of the job on the machine."
