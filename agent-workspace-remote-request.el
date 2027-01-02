@@ -35,7 +35,8 @@
 ;;   machine PROJECT-DIR LABEL [TRIED...]
 ;;        The first machine with LABEL that isn't one of TRIED, trusted:
 ;;        its name, its host, its `timeout_minutes' (empty: none), its
-;;        `max_jobs', its `max_agents' (empty: none), then each path that the
+;;        `max_jobs' (0: not set, the machine's own limit or 1 then), its
+;;        `max_agents' (empty: none), then each path that the
 ;;        project's `send' names, a line each.  One of TRIED is a name, or
 ;;        NAME/full: it was reached, and has no place for an agent.
 ;;   named PROJECT-DIR NAME
@@ -43,15 +44,16 @@
 ;;   others PROJECT-DIR LABEL TRIED...
 ;;        The machines with LABEL that aren't one of TRIED, if any, a line
 ;;        each: its name, its host, "trusted" or "not-trusted", its `max_jobs'
-;;        and its `timeout_minutes'.  It asks you nothing.
+;;        (0: not set) and its `timeout_minutes'.  It asks you nothing.
 ;;   check PROJECT-DIR NAME
 ;;        What to check: the commands the project needs, on a line; then its
 ;;        machines, or NAME alone if it isn't empty, a line each: its name,
 ;;        its host, "trusted" or "not-trusted", and the programs that the
 ;;        project's agents need on it.  It asks you nothing.
 ;;   copies PROJECT-DIR LABEL
-;;        The machines with LABEL, all if it's empty, a line each as `check'
-;;        has them.  It asks you nothing.
+;;        The machines with LABEL, all if it's empty, a line each: its name,
+;;        its host, "trusted" or "not-trusted", its `max_jobs' and its
+;;        `max_agents' (0: not set).  It asks you nothing.
 ;;   crew PROJECT-DIR PID FOLDER INPUT COMMAND [ARG...]
 ;;        What to run for an agent on a machine that asks for COMMAND, if it
 ;;        may (agent-workspace-remote-crew.el): the program, the folder to
@@ -138,13 +140,14 @@ Its quotes as they are, for a terminal, not curved as `user-error' does."
                                (car (agent-workspace-remote--machines project)) label))))
     (apply #'agent-workspace-remote--write dir "reply" "ok"
            (cl-mapcar (lambda (line machine)
-                        (format "%s %d %s" line (agent-workspace-remote--max-jobs machine)
+                        (format "%s %d %s" line (or (plist-get machine :max-jobs) 0)
                                 (or (plist-get machine :timeout-minutes) "")))
                       (agent-workspace-remote--machine-lines project machines) machines))
     t))
 
 (defun agent-workspace-remote--request-copies (dir project label)
-  "Answer DIR's request for PROJECT's machines with LABEL, to list copies on."
+  "Answer DIR's request for PROJECT's machines with LABEL.
+To list the copies or the jobs on them."
   (pcase-let* ((`(,machines . ,problems) (agent-workspace-remote--machines project))
                (labelled (agent-workspace-remote--labelled machines label)))
     (when problems
@@ -155,7 +158,10 @@ Its quotes as they are, for a terminal, not curved as `user-error' does."
                 (format "%s lists no machine in its crew.json (settings.remote.machines)" (directory-file-name project))
               (agent-workspace-remote--no-machine project machines label nil))))
     (apply #'agent-workspace-remote--write dir "reply" "ok"
-           (agent-workspace-remote--machine-lines project labelled))
+           (cl-mapcar (lambda (line machine)
+                        (format "%s %d %d" line (or (plist-get machine :max-jobs) 0)
+                                (or (plist-get machine :max-agents) 0)))
+                      (agent-workspace-remote--machine-lines project labelled) labelled))
     t))
 
 (defun agent-workspace-remote--request-check (dir project name)
@@ -235,7 +241,7 @@ already."
      ((agent-workspace-remote--trusted-p project machine)
       (apply #'agent-workspace-remote--write dir "reply" "ok" name (plist-get machine :host)
              (format "%s" (or (plist-get machine :timeout-minutes) ""))
-             (number-to-string (agent-workspace-remote--max-jobs machine))
+             (number-to-string (or (plist-get machine :max-jobs) 0))
              (format "%s" (or (plist-get machine :max-agents) "")) send)
       t)
      ((not (member project (agent-workspace-crews)))

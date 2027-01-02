@@ -12,11 +12,11 @@
 #                                are those git lists: tracked, or new and not
 #                                ignored, as they are now, uncommitted changes
 #                                too. A machine not reached, or that has its
-#                                "max_jobs" running (1 without): the next one
-#                                with LABEL. All of them full: the first place
-#                                that gets free on one is waited for, in the
-#                                order the jobs came, and who has the places
-#                                is said.
+#                                "max_jobs" running (1 without), or as many as
+#                                its admin allows: the next one with LABEL. All
+#                                of them full: the first place that gets free
+#                                on one is waited for, in the order the jobs
+#                                came, and who has the places is said.
 #                                The machines are those the project lists in
 #                                its crew.json (docs/machines.md). The user
 #                                is asked in Emacs before one is first used,
@@ -124,7 +124,8 @@
 #   agent-workspace-remote machines --jobs [--on LABEL] [--project DIR]
 #                                The jobs that run and wait on each machine you
 #                                trust, and its agents, whoever's they are, as
-#                                text.
+#                                text. Of another user of the machine, the
+#                                account alone.
 #   agent-workspace-remote check [MACHINE] [--project DIR]
 #                                MACHINE, or each of the project's: whether
 #                                it's reached, its system, processors and
@@ -659,6 +660,16 @@ on_host() {
 # cancelled the job RUN, which looks for it while it waits and while it runs.
 root=.cache/agent-workspace-remote
 
+# On a machine whose users share one limit, its admin made this folder, and the
+# tickets for the machine's places are in it, not in ~/$root (find_places):
+#   limits           the admin's: "max_jobs 2", "max_agents 4", a line each
+#   jobs/            a ticket for each job, whoever's it is
+#   agents/jobs/     a ticket for each agent
+# One there says only the account and since when. The rest, as a command may name
+# a secret, is in the home folder: about.RUN, in ~/$root's jobs/ or agents/jobs/.
+# Everything else stays in ~/$root.
+everyones=/var/lib/agent-workspace-remote
+
 copy_name() {  # copy_name FOLDER: the name of its copy, the same each time
   # Safe in a shell, there too: macOS's rsync can't protect another.
   local name
@@ -712,9 +723,93 @@ EOS
 # The machine's places go by tickets too (lock_script), and so do its agents'
 # (place_script). A ticket's lines: the job, the name of its copy, its computer,
 # its folder, "waiting" or "running", since when (this machine's clock, in
-# seconds), and the agent it's for, empty for a person's.
+# seconds), and the agent it's for, empty for a person's. One in $everyones has
+# "ACCOUNT (from DATE TIME)", then "UID.HASH", the hash being the end of its copy's
+# name (jobs of one folder count as one), and nothing of the computer, the folder
+# and the agent.
+#
+# A script says which folder's tickets it reads: ~/$root, a path from the home
+# folder, or $everyones, a full one. That's how the two are told apart here.
 tickets_script() {
+  assigned everyones "$everyones"
   cat <<'EOS'
+shown() { case $1 in /*) printf '%s' "$1" ;; *) printf '~/%s' "$1" ;; esac; }
+# Where the machine's places are counted, $places: the folder that its users
+# share if it's there, else ours. And the admin's limits, $most_jobs and
+# $most_agents, empty for none. Status 1: it's there, and nothing can be counted
+# right in it, $why. Counting in the home folder then would pass the limit.
+shared='' places=$root most_jobs='' most_agents=''
+find_places() {
+  shared='' places=$root most_jobs='' most_agents=''
+  [ -e "$everyones" ] || [ -L "$everyones" ] || return 0
+  shared=1 places=$everyones
+  for part in "$places" "$places/jobs" "$places/agents" "$places/agents/jobs"; do
+    if [ -L "$part" ]; then
+      why="$part is a link, and has to be a folder: ask the machine's admin"
+      return 1
+    fi
+    case $part in
+      */jobs) [ -d "$part" ] && [ -r "$part" ] && [ -w "$part" ] && [ -x "$part" ] ;;
+      *) [ -d "$part" ] && [ -x "$part" ] ;;
+    esac || {
+      why="$(id -un) can't read and write in the folder $part, where the jobs and agents of all the machine's users are counted: ask the machine's admin for access"
+      return 1
+    }
+  done
+  command -v ps >/dev/null || { why="no ps there: install it first"; return 1; }
+  # Another user's job would look dead, and its ticket be deleted.
+  ps -A -o pid= | awk '$1 == 1 { all = 1 } END { exit !all }' || {
+    why="the processes of its other users are hidden (/proc is mounted with hidepid), so their jobs and agents can't be counted in $everyones: ask the machine's admin"
+    return 1
+  }
+  read_limits
+}
+# A wrong line passed over would lift the limit with nobody knowing.
+read_limits() {
+  limits=$everyones/limits wrong=''
+  [ -e "$limits" ] || [ -L "$limits" ] || return 0
+  why="$limits can't be read, and has the machine's limits: ask the machine's admin"
+  [ -f "$limits" ] && [ -r "$limits" ] || return 1
+  while read -r key value more || [ -n "$key" ]; do
+    case $key in
+      ''|'#'*) continue ;;
+      max_jobs) had=$most_jobs ;;
+      max_agents) had=$most_agents ;;
+      *) wrong="has an unknown key, $key (known: max_jobs, max_agents)"; break ;;
+    esac
+    value=$value${more:+ $more}
+    case $value in
+      ''|*[!0-9]*|??????????*) false ;;
+      *) [ "$value" -gt 0 ] ;;
+    esac || { wrong="has $key \"$value\", which isn't a whole number above 0 of at most 9 digits"; break; }
+    [ -z "$had" ] || { wrong="has $key twice"; break; }
+    case $key in max_jobs) most_jobs=$value ;; *) most_agents=$value ;; esac
+  done <"$limits" || return 1
+  [ -n "$wrong" ] || return 0
+  why=$(printf '%s' "$limits $wrong: ask the machine's admin" | tr -d '\000-\037\177')
+  return 1
+}
+# The limit that applies, $applies, the lower of the project's, $1 (0 or empty:
+# none), and the admin's, $2 (empty: none); and $from, whose it is if it's the admin's.
+lower() {
+  applies=${1#0} from=''
+  if [ -n "$2" ] && { [ -z "$applies" ] || [ "$2" -lt "$applies" ]; }; then
+    applies=$2 from=", the machine's limit"
+  fi
+}
+# What's read, in the file $1. Another user's job reads our ticket in $everyones,
+# whose jobs/ only the machine's users enter, and has to, whatever our umask is.
+# They can write there too: a link of theirs by that name isn't written through.
+put() { (case $1 in /*) umask 022; rm -f "$1"; set -C ;; esac; cat >"$1") 2>/dev/null; }
+# $about: what's kept in the home folder of the ticket $1 in $everyones.
+about_of() {
+  about=${1#"$everyones"}
+  about=$HOME/$root${about%/*}/about.${1##*.}
+}
+drop() {  # drop TICKET: it, and what's kept of it if it's ours
+  rm -f "$1"
+  case $1 in /*) about_of "$1"; rm -f "$about" ;; esac
+}
 # The job of the ticket $1 lives: its command runs, or its connection does
 # (it's touched every 5 seconds: a computer asleep or cut off leaves its
 # connection open here). $ps was read after $1 was seen.
@@ -731,14 +826,35 @@ processes() {
   case $ps in *" aw-remote-lock-$run"*) ;; *) say "ps doesn't show the processes there" ;; esac
 }
 tickets_in() {  # $1/jobs is there, for you alone: a command may name a secret
-  [ ! -L "$1/jobs" ] || say "~/$1/jobs is a link, and nothing is deleted through one: remove it"
+  [ ! -L "$1/jobs" ] || say "$(shown "$1/jobs") is a link, and nothing is deleted through one: remove it"
   [ -d "$1/jobs" ] || (umask 077; mkdir -p "$1/jobs") 2>/dev/null || [ -d "$1/jobs" ]
+}
+# Our ticket in $everyones, $text, and the rest of it kept in the home folder first.
+enter_shared() {
+  tickets_in "$root${1#"$everyones"}" || return 1
+  about_of "$jobs/0.$run"
+  kept=${about%/*}
+  printf '%s\n' "$job" | sed 5,6d | (umask 077; cat >"$kept/.about.$run") 2>/dev/null &&
+    mv -f "$kept/.about.$run" "$about" || return 1
+  # Those whose ticket another user's job deleted, as its own was dead.
+  find "$kept" -name 'about.*' -mmin +1440 2>/dev/null | while IFS= read -r file; do
+    set -- "$jobs"/[0-9]*."${file##*.}"
+    [ -e "$1" ] || rm -f "$file"
+  done
+  of=$(printf '%s\n' "$job" | sed -n 2p)
+  text="$(id -un 2>/dev/null || id -u) (from $(date '+%Y-%m-%d %H:%M'))
+$(id -u).${of##*-}
+
+
+$(printf '%s\n' "$job" | sed -n 5,6p)
+"
 }
 # A ticket in $1/jobs. Status 1: $1 is gone, or can't be written.
 enter() {
-  jobs=$1/jobs number=0
+  jobs=$1/jobs number=0 text=$job
   [ ! -L "$jobs" ] || return 1
-  { printf '%s\n' "$job" >"$jobs/choosing.$run"; } 2>/dev/null || return 1
+  case $1 in /*) enter_shared "$1" || return 1 ;; esac
+  printf '%s\n' "$text" | put "$jobs/choosing.$run" || return 1
   for file in "$jobs"/[0-9]*.*; do
     file=${file##*/} file=${file%%.*}
     case $file in *[!0-9]*) continue ;; esac
@@ -747,6 +863,12 @@ enter() {
   number=$((number + 1))
   ticket=$jobs/$number.$run
   mv "$jobs/choosing.$run" "$ticket" 2>/dev/null
+}
+# Our ticket, $1 from now on ("running"). In one step, for whoever reads it: by a
+# name that no list of tickets has.
+now_is() {
+  printf '%s\n' "$text" | sed -e "5s/.*/$1/" -e "6s/.*/$(date +%s)/" | put "$jobs/.$1.$run" &&
+    mv -f "$jobs/.$1.$run" "$ticket"
 }
 # $earlier: the tickets of living jobs that come before ours, a line each, its
 # number and its file, the first one first. $choosing: one that still chooses.
@@ -758,7 +880,7 @@ queue() {
   processes
   for file; do
     [ -e "$file" ] || continue
-    if alive "$file"; then choosing=$file; else rm -f "$file"; fi
+    if alive "$file"; then choosing=$file; else drop "$file"; fi
   done
   [ -z "$choosing" ] || return 0
   set -- "$jobs"/[0-9]*.*
@@ -769,7 +891,7 @@ queue() {
     case $at in *[!0-9]*) continue ;; esac
     [ "$id" != "$run" ] && [ -e "$file" ] || continue
     if ! alive "$file"; then
-      rm -f "$file"
+      drop "$file"
     elif [ "$at" -lt "$number" ] || { [ "$at" -eq "$number" ] && expr "x$id" '<' "x$run" >/dev/null; }; then
       # Two that chose at once may have the same number.
       earlier="$earlier$at $file
@@ -788,25 +910,43 @@ look() {
 # The tickets given, NUMBER.RUN, a line each, the first one first. By their
 # numbers alone: BusyBox's sort -n takes 4.e5Fg for 400000.
 in_order() { for file; do echo "$file"; done | sort -t . -k 1,1n -k 2; }
-# The ticket $1 read. Status 1: it's gone.
+# The ticket $1 read. Status 1: it's gone. $theirs: the account of another
+# user's, which has nothing in our home folder.
 ticket_read() {
-  what='' of='' computer_of='' folder_of='' state='' since='' agent_of=''
+  what='' of='' computer_of='' folder_of='' state='' since='' agent_of='' theirs=''
   {
     IFS= read -r what; IFS= read -r of; IFS= read -r computer_of; IFS= read -r folder_of
     read -r state; read -r since; IFS= read -r agent_of
   } 2>/dev/null <"$1"
-  [ -n "$what" ]
+  [ -n "$what" ] || return 1
+  case $1 in /*) ;; *) return 0 ;; esac
+  about_of "$1"
+  theirs=$(printf '%s' "$what" | tr -d '\000-\037\177')
+  {
+    IFS= read -r what && IFS= read -r of && IFS= read -r computer_of && IFS= read -r folder_of &&
+      IFS= read -r agent_of
+  } 2>/dev/null <"$about" && theirs='' && return 0
+  what=$theirs theirs=${theirs% (from *} computer_of='' folder_of='' agent_of=''
+  theirs=${theirs:-?}
+}
+# The job of the ticket that was read, $who_has, to whoever waits for its place.
+who_has() {
+  who_has=$what
+  [ -z "$theirs" ] || return 0
+  who_has="$what in $folder_of"
+  [ "$computer_of" = "$computer" ] || who_has="$who_has, of the computer $computer_of"
 }
 # $2 called for each ticket of $1/jobs whose job lives, in their order, once
 # it's read; $file is its name. In a shell of its own. Nothing is changed.
 each_ticket() (
   [ ! -L "$root" ] && [ ! -L "$1" ] && [ ! -L "$1/jobs" ] && cd "$1/jobs" 2>/dev/null || exit 0
-  call=$2
+  call=$2 at=''
+  case $1 in /*) at=$1/jobs/ ;; esac
   set -- [0-9]*.*
   [ -e "$1" ] || exit 0
   processes
   in_order "$@" | while IFS= read -r file; do
-    [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
+    [ -e "$file" ] && alive "$file" && ticket_read "$at$file" || continue
     "$call"
   done
 )
@@ -842,17 +982,18 @@ EOS
 #   RUN cancelled                  the user cancelled it, and its turn is over
 #
 # A place is free for a job when those before it are of fewer folders than its
-# project's max_jobs, none is of its own folder, and all have their place: one
-# whose project allows more doesn't pass one that waits. Jobs of one folder
-# can't run at once, so they count as one, the first: the others wait without
-# keeping a place empty, or anyone waiting.
+# project's max_jobs, or the machine's own limit if that's lower, none is of its
+# own folder, and all have their place: one whose project allows more doesn't
+# pass one that waits. Jobs of one folder can't run at once, so they count as
+# one, the first: the others wait without keeping a place empty, or anyone
+# waiting.
 lock_script() {
   start_script
   assigned computer "$(uname -n)"
   assigned folder "$folder"
   assigned job "$job"
   assigned agent "$agent"
-  assigned limit "$limit"
+  assigned wanted "$limit"
   tickets_script
   list_copies_script
   cat <<'EOS'
@@ -879,7 +1020,7 @@ queued_in() {
     return 0
   fi
   tries=$((tries + 1))
-  [ "$tries" -le 10 ] || say "~/$1 can't be written"
+  [ "$tries" -le 10 ] || say "$(shown "$1") can't be written"
   if [ "$1" = "$copy" ]; then made; else tickets_in "$1"; fi && enter "$1" && tries=0
 }
 waits() {  # waits WHY
@@ -889,6 +1030,8 @@ waits() {  # waits WHY
   told=$why
 }
 has_place() {
+  lower "$wanted" "$most_jobs"
+  limit=${applies:-1}
   queue
   folders=' ' count=0 same='' run_there='' wait_there=0 first_waits=$choosing
   while read -r _ file; do
@@ -901,8 +1044,8 @@ has_place() {
     esac
     [ "$of" != "${copy##*/}" ] || same=${same:-$what}
     if [ "$state" = running ]; then
-      [ "$computer_of" = "$computer" ] || folder_of="$folder_of, of the computer $computer_of"
-      run_there="$run_there${run_there:+; }$what in $folder_of"
+      who_has
+      run_there="$run_there${run_there:+; }$who_has"
     else
       wait_there=$((wait_there + 1))
     fi
@@ -925,7 +1068,7 @@ EOF
       1) run_there="$run_there${run_there:+; }1 job waits before this one" ;;
       *) run_there="$run_there${run_there:+; }$wait_there jobs wait before this one" ;;
     esac
-    waits "waiting for a place (max_jobs $limit): ${run_there:-another job is getting in line}"
+    waits "waiting for a place (max_jobs $limit$from): ${run_there:-another job is getting in line}"
   fi
   return 1
 }
@@ -935,19 +1078,22 @@ leave() {
   processes
   case $ps in
     *" aw-remote-job-$run"*) ;;
-    *) rm -f "$ticket" "$place" "$root/jobs/choosing.$run" "$copy/jobs/choosing.$run" "$cancel" ;;
+    *)
+      rm -f "$ticket" "$place" "$places/jobs/choosing.$run" "$copy/jobs/choosing.$run" "$cancel" \
+        "$root/jobs/about.$run" ;;
   esac
   exit 0
 }
 # Each a step, status 1 when there's more to wait for.
 get_place() {
-  queued_in "$root" && has_place || return 1
+  # The admin may have changed the limits. One made as this job waits isn't ours:
+  # our ticket is in the home folder.
+  [ -z "$shared" ] || find_places || say "$why"
+  queued_in "$places" && has_place || return 1
   [ -n "$offered" ] || echo "$run free"
   offered=1
   [ -n "$taken" ] || return 1
-  # In one step, for whoever reads it. A name that no list of tickets has.
-  { head -n 4 "$ticket"; printf 'running\n%s\n%s\n' "$(date +%s)" "$agent"; } >"$root/jobs/.running.$run" &&
-    mv -f "$root/jobs/.running.$run" "$ticket"
+  now_is running
   place=$ticket ticket='' told=''
 }
 get_copy() {
@@ -967,6 +1113,7 @@ cd || say "no home folder there"
 command -v rsync >/dev/null || say "no rsync there: install it first"
 command -v ps >/dev/null || say "no ps there: install it first"
 [ ! -L "$root" ] || say "~/$root is a link: make it a folder"
+find_places || say "$why"
 job="$job
 ${copy##*/}
 $computer
@@ -1289,6 +1436,11 @@ in_minutes() {  # in_minutes SECONDS: "5 minutes"
 
 NAP='nap() { sleep 0.2 2>/dev/null || sleep 1; }'  # not every sleep takes a fraction
 
+# What's kept of this job's ticket in the home folder, if it's in $everyones.
+about_there() {
+  case $copy in "$root/agents") printf '%s' "$root/agents/jobs/about.$run" ;; *) printf '%s' "$root/jobs/about.$run" ;; esac
+}
+
 # What the shell that has a command there starts with: when it's stopped, and
 # how, and run_it. LIMIT: the seconds it may take, 0 for any.
 command_script() {  # command_script LIMIT
@@ -1300,8 +1452,11 @@ command_script() {  # command_script LIMIT
   assigned limit "$1"
   assigned quiet "$quiet"
   assigned cancel "$root/jobs/cancel.$run"
+  assigned about "$(about_there)"
   printf '%s\n' "$NAP"
   cat <<'EOS'
+# The ticket's full path: one in the home folder is named from there.
+case $ticket in /*) ticket_at=$ticket ;; *) ticket_at=$HOME/$ticket ;; esac
 no() { printf 'agent-workspace-remote: %s\n' "$machine: $1; the command did not run" >&2; exit 125; }
 # The seconds since the last time, in $step. A machine that slept, or whose
 # clock was set, counts as one: neither is the job's time.
@@ -1451,7 +1606,7 @@ run_it() {  # run_it INPUT OUTPUT ERRORS COMMAND [ARG...]
     trap '' TERM
     kill -TERM "-$$"
     # It's over: its place is another agent's, whether how it ended was read or not.
-    rm -f "$HOME/$ticket"
+    rm -f "$ticket_at" "$HOME/$about"
   fi
   echo "$end" >"$dir/status.part" && mv "$dir/status.part" "$dir/status"
   wake
@@ -1557,6 +1712,7 @@ end_script() {  # end_script WORD
   assigned patience "$patience"
   assigned ticket "$ticket"
   assigned place "$place"
+  assigned about "$(about_there)"
   printf '%s\n' "$NAP"
   cat <<'EOS'
 {
@@ -1565,7 +1721,7 @@ cd && cd "$copy" || exit 0
 [ "$word" != stop ] || { mkdir -p runs && mkdir "runs/$run" 2>/dev/null; }
 [ ! -d "runs/$run" ] || : >"runs/$run/$word"
 tries=0
-while case $(ps -A -o args=) in *" aw-remote-job-$run"*) ;; *) [ -z "$ticket" ] || rm -f ~/"$ticket" ~/"$place"; exit 0 ;; esac; do
+while case $(ps -A -o args=) in *" aw-remote-job-$run"*) ;; *) [ -z "$ticket" ] || { cd && rm -f "$ticket" "$place" "$about"; }; exit 0 ;; esac; do
   tries=$((tries + 1))
   [ "$tries" -lt "$patience" ] || exit 1
   nap
@@ -1796,11 +1952,11 @@ COUNT='count() {
 }'
 eval "$COUNT"
 
-# A place for an agent taken, if fewer than $most have one, or without $most:
-# "RUN place TICKET"; or "RUN full WHO", who has them. It waits for none, as an
-# agent may stay for hours. $job is who it is, $whose the folder it works in:
-# those of one folder have one place, as a session may start while the one
-# before it still ends.
+# A place for an agent taken, if fewer than $most have one, or than the machine's
+# own limit, or without either: "RUN place TICKET"; or "RUN full (LIMIT): WHO", who
+# has them. It waits for none, as an agent may stay for hours. $job is who it is,
+# $whose the folder it works in: those of one folder have one place, as a session
+# may start while the one before it still ends.
 #
 # A ticket is "asking" until it's known whether there's a place: who comes after
 # waits for that. Then it's "reserved", until it wasn't touched for about 3
@@ -1813,7 +1969,7 @@ place_script() {
   assigned job "$job"
   assigned agent "$agent"
   assigned whose "$whose"
-  assigned most "$most"
+  assigned wanted "$most"
   tickets_script
   printf '%s\n' "$NAP"
   cat <<'EOS'
@@ -1822,6 +1978,10 @@ cd || say "no home folder there"
 command -v ps >/dev/null || say "no ps there: install it first"
 agents=$root/agents
 [ ! -L "$root" ] && [ ! -L "$agents" ] || say "~/$agents is a link: make it a folder"
+find_places || say "$why"
+agents=$places/agents
+lower "$wanted" "$most_agents"
+most=$applies
 job="$job
 $whose
 $computer
@@ -1832,7 +1992,7 @@ $agent"
 tries=0
 until tickets_in "$agents" && enter "$agents"; do
   tries=$((tries + 1))
-  [ "$tries" -le 10 ] || say "~/$agents can't be written"
+  [ "$tries" -le 10 ] || say "$(shown "$agents") can't be written"
 done
 tries=0
 while :; do
@@ -1847,8 +2007,8 @@ while :; do
     [ "$state" != asking ] || asking=1
     case $have in *" $of "*) continue ;; esac
     have="$have$of " count=$((count + 1))
-    [ "$computer_of" = "$computer" ] || folder_of="$folder_of, of the computer $computer_of"
-    who="$who${who:+; }$what in $folder_of"
+    who_has
+    who="$who${who:+; }$who_has"
   done <<EOF
 $earlier
 EOF
@@ -1857,17 +2017,15 @@ EOF
   # One that asks may get none. It doesn't take long.
   tries=$((tries + 1))
   [ -n "$asking" ] && [ "$tries" -lt 50 ] || {
-    rm -f "$ticket"
-    printf '%s full %s\n' "$run" "$(printf '%s' "${who:-another agent is getting in line}" | tr -d '\000-\037\177')"
+    drop "$ticket"
+    printf '%s full (max_agents %s): %s\n' "$run" "$most$from" "$(printf '%s' "${who:-another agent is getting in line}" | tr -d '\000-\037\177')"
     exit 0
   }
   nap
 done
-# In one step, for whoever reads it. A name that no list of tickets has.
-{ head -n 4 "$ticket"; printf 'reserved\n%s\n%s\n' "$(date +%s)" "$agent"; } >"$agents/jobs/.reserved.$run" &&
-  mv -f "$agents/jobs/.reserved.$run" "$ticket" || say "~/$agents can't be written"
+now_is reserved || say "$(shown "$agents") can't be written"
 # What was kept for this folder before: this one is in its stead.
-for file in $mine; do rm -f "$file"; done
+for file in $mine; do drop "$file"; done
 echo "$run place $ticket"
 exit 0
 }
@@ -1890,7 +2048,7 @@ agent_place() {
     fail "$machine can't take an agent; $1"
   fi
   who=$(sed -n "s/^$run full //p" "$tmp/placed" | plain_text)
-  note "$machine: no place for an agent (max_agents $most): $who"
+  note "$machine: no place for an agent $who"
   return 1
 }
 
@@ -1929,7 +2087,7 @@ keep_place() {
 
 unreserve() {  # the place is another agent's, as this one doesn't start
   [ -n "$reserved" ] || return 0
-  echo "cd && rm -f $(quoted "$reserved")" >"$tmp/unreserve"
+  echo "cd && rm -f $(quoted "$reserved" "$root/agents/jobs/about.$run")" >"$tmp/unreserve"
   reserved=""
   on_host "$tmp/unreserve" >/dev/null 2>&1
 }
@@ -1992,9 +2150,14 @@ main() {
     no "~/$copy/runs can't be written"
   [ -z "$work" ] || cd "$HOME/$work" || no "the worktree isn't there, in ~/$work: send it first"
   printf '%s\n' "$work" >"$dir/work"
-  # In one step, for whoever reads it.
-  { head -n 4 "$HOME/$ticket" && printf 'running\n%s\n' "$(date +%s)" && sed -n 7p "$HOME/$ticket"; } >"$dir/ticket" 2>/dev/null &&
-    mv -f "$dir/ticket" "$HOME/$ticket" || no "another agent took its place"
+  # In one step, for whoever reads it: beside it, as a move from another disk isn't
+  # one. A name that no list of tickets has, for every user to read, and through no
+  # link (put).
+  new=${ticket_at%/*}/.running.$run
+  rm -f "$new"
+  [ ! -L "$ticket_at" ] &&
+    (umask 022; set -C; { head -n 4 "$ticket_at" && printf 'running\n%s\n' "$(date +%s)" && sed -n 7p "$ticket_at"; } >"$new") 2>/dev/null &&
+    mv -f "$new" "$ticket_at" || { rm -f "$new"; no "another agent took its place"; }
   PATH=$dir/bin:$PATH
   export PATH
   echo "$run started"
@@ -4509,26 +4672,37 @@ copies_on() {  # copies_on NAME: the copies there, said. Status 2: they can't be
 # ====== THE JOBS ======
 
 # A line each, in the order they came, the jobs then the agents: RUN, "runs" or
-# "waits", or "agent" or "starts", the job, its computer and its folder, a tab
-# between them. Nothing is changed.
+# "waits", or "agent" or "starts", the job, its computer, its folder, and another
+# user's account, a tab between them. Before them RUN, "limits", and the admin's,
+# of jobs and of agents, 0 for none, if there's one. Nothing is changed.
 jobs_script() {
   local machine="" ticket=""
   start_script
   tickets_script
   cat <<'EOS'
-listed() { printf '%s\t%s\t%s\t%s\t%s\n' "$run" "$1" "$what" "${computer_of:-?}" "${folder_of:-?}"; }
+# Of no machine: the same script is for each.
+say() { printf '%s\n' "$1" >&2; exit 1; }
+listed() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$1" "$what" "${computer_of:-?}" "${folder_of:-?}" "$theirs"; }
 job() { if [ "$state" = running ]; then listed runs; else listed waits; fi; }
 agent() { case $state in running) listed agent ;; reserved) listed starts ;; esac; }
 {
 cd || exit 0
-each_ticket "$root" job && each_ticket "$root/agents" agent || exit 1
+find_places || say "$why"
+[ -z "$most_jobs$most_agents" ] || printf '%s\tlimits\t%s\t%s\n' "$run" "${most_jobs:-0}" "${most_agents:-0}"
+each_ticket "$places" job && each_ticket "$places/agents" agent || exit 1
 exit 0
 }
 EOS
 }
 
-jobs_on() {  # jobs_on NAME: the jobs there and its agents, said. Status 2: they can't be listed
-  local status state what of path runs=0 waits=0 agents=0 lines="" also=""
+lowest() {  # lowest A B: the lower of two limits, 0 for none
+  if [ "$1" -eq 0 ] || { [ "$2" -gt 0 ] && [ "$2" -lt "$1" ]; }; then echo "$2"; else echo "$1"; fi
+}
+
+# jobs_on NAME: the jobs there and its agents, said. $programs: the project's
+# max_jobs and max_agents for it. Status 2: they can't be listed
+jobs_on() {
+  local status state what of path theirs runs=0 waits=0 agents=0 lines="" also="" limits="" most
   visit "$1" "$tmp/jobs" "aw-remote-lock-$run"
   status=$?
   [ "$status" -ne 255 ] || return 2
@@ -4537,7 +4711,16 @@ jobs_on() {  # jobs_on NAME: the jobs there and its agents, said. Status 2: they
     plain_text <"$tmp/ssh" | sed 's/^/  /'
     return 2
   fi
-  while IFS=$'\t' read -r _ state what of path; do
+  while IFS=$'\t' read -r _ state what of path theirs; do
+    if [ "$state" = limits ]; then
+      case $what/$of/$programs in *[!0-9/\ ]*|*/) continue ;; esac
+      most=$(lowest "${programs% *}" "$what")
+      [ "$most" -gt 0 ] || most=1
+      limits="max_jobs $most"
+      most=$(lowest "${programs#* }" "$of")
+      [ "$most" -eq 0 ] || limits="$limits, max_agents $most"
+      continue
+    fi
     [ "$of" = "$(uname -n)" ] || path="$path, of the computer $of"
     case $state in
       runs) runs=$((runs + 1)) ;;
@@ -4545,9 +4728,17 @@ jobs_on() {  # jobs_on NAME: the jobs there and its agents, said. Status 2: they
       *)
         agents=$((agents + 1))
         [ "$state" != starts ] || path="$path, starting"
+        [ "$state" != starts ] || [ -z "$theirs" ] || what="$what, starting"
         state=agent ;;
     esac
-    lines=$lines$(printf '  %-5s  %s in %s' "$state" "$what" "$path")$nl
+    if [ -z "$theirs" ]; then
+      what="$what in $path"
+    elif [ "$state" = agent ]; then
+      what="another user's agent: $what"
+    else
+      what="another user's job: $what"
+    fi
+    lines=$lines$(printf '  %-5s  %s' "$state" "$what")$nl
   done < <(grep "^$run$(printf '\t')" "$tmp/found")
   case $agents in 0) ;; 1) also="; 1 agent" ;; *) also="; $agents agents" ;; esac
   if [ "$((runs + waits))" -eq 0 ]; then
@@ -4555,6 +4746,7 @@ jobs_on() {  # jobs_on NAME: the jobs there and its agents, said. Status 2: they
   else
     printf '%s: %s running, %s waiting%s\n' "$1" "$runs" "$waits" "$also"
   fi
+  [ -z "$limits" ] || printf '  limits %s\n' "$limits"
   printf '%s' "$lines"
 }
 
@@ -4835,6 +5027,11 @@ check_machine() {
 #   RUN agent STATE SECONDS ID WHAT COMPUTER PROJECT AGENT
 #                                    likewise, an agent there; STATE "runs" or
 #                                    "starts"
+# Another user's job or agent has its account at the end, and nothing in COMPUTER,
+# FOLDER and AGENT. And of the folder that the machine's users share:
+#   RUN limits JOBS AGENTS           its admin's, 0 for none; not said without one
+#   RUN unlisted WHY                 it can't be used: the jobs and the agents
+#                                    aren't known
 watch_script() {
   local machine="" ticket=""
   start_script
@@ -4874,7 +5071,8 @@ macos() {
 }
 said() {  # said KIND STATE
   case $since in ''|*[!0-9]*) for='?' ;; *) for=$((now - since)) ;; esac
-  printf '%s %s %s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$run" "$1" "$2" "$for" "${file##*.}" "$what" "$computer_of" "$folder_of" "$agent_of"
+  printf '%s %s %s\t%s\t%s\t%s\t%s\t%s\t%s%s\n' "$run" "$1" "$2" "$for" "${file##*.}" "$what" "$computer_of" "$folder_of" "$agent_of" \
+    "${theirs:+$tab$theirs}"
 }
 job() { if [ "$state" = running ]; then said job runs; else said job waits; fi; }
 agent() { case $state in running) said agent runs ;; reserved) said agent starts ;; esac; }
@@ -4886,12 +5084,18 @@ sample() {
   df -kP . | awk -v run="$run" 'END { print run, "disk", $(NF - 3), $(NF - 2) }'
   # Without ps the rest is still said.
   now=$(date +%s)
-  each_ticket "$root" job
-  each_ticket "$root/agents" agent
+  if find_places; then
+    [ -z "$most_jobs$most_agents" ] || echo "$run limits ${most_jobs:-0} ${most_agents:-0}"
+    each_ticket "$places" job
+    each_ticket "$places/agents" agent
+  else
+    printf '%s unlisted %s\n' "$run" "$why"
+  fi
   echo "$run end"
 }
 {
 cd || say "no home folder there"
+tab=$(printf '\t')
 system=$(uname -s) cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null) busy=0 all=0
 if [ "$system" = Linux ]; then
   # Since a second ago, not since it was started.
@@ -5002,9 +5206,11 @@ job_there_script() {
   cat <<'EOS'
 there() {
   cd && [ ! -L "$root" ] && [ ! -L "$root/jobs" ] || say "its jobs can't be read"
+  find_places || say "$why"
   processes
-  for file in "$root"/jobs/[0-9]*."$id"; do
+  for file in "$places"/jobs/[0-9]*."$id"; do
     [ -e "$file" ] && alive "$file" && ticket_read "$file" || continue
+    [ -z "$theirs" ] || say "it's another user's job: $what"
     main
     exit 0
   done

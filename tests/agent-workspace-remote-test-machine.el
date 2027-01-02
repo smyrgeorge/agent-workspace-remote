@@ -90,18 +90,19 @@ name to all but one: it's there then, and found by the next try."
   (when (consp agent-workspace-remote-test-machine--built)
     (signal (car agent-workspace-remote-test-machine--built) (cdr agent-workspace-remote-test-machine--built))))
 
-(defun agent-workspace-remote-test-machine--container (key)
+(defun agent-workspace-remote-test-machine--container (key options)
   "A new container that lets KEY, a public one, log in: its id.
+OPTIONS: more of docker run's, a list.
 Its port may be taken between its choice and Docker's use of it, by another
 test's: another is chosen then."
   (let ((tries 0) id)
     (while (not id)
       (condition-case err
-          (setq id (agent-workspace-remote-test-machine-docker
-                    "run" "--detach" "--rm" "--publish"
-                    (format "127.0.0.1:%s:22" (agent-workspace-remote-test-machine--port))
-                    "--env" (concat "AUTHORIZED_KEY=" key)
-                    agent-workspace-remote-test-machine--image))
+          (setq id (apply #'agent-workspace-remote-test-machine-docker
+                          `("run" "--detach" "--rm" "--publish"
+                            ,(format "127.0.0.1:%s:22" (agent-workspace-remote-test-machine--port))
+                            "--env" ,(concat "AUTHORIZED_KEY=" key) ,@options
+                            ,agent-workspace-remote-test-machine--image)))
         (error (when (or (> (setq tries (1+ tries)) 5)
                          (not (string-match-p "address already in use\\|port is already allocated"
                                               (error-message-string err))))
@@ -129,9 +130,9 @@ test's: another is chosen then."
     (call-process (agent-workspace-remote-test-machine--docker) nil t nil "logs" (plist-get machine :id))
     (how-many "^Accepted publickey" (point-min))))
 
-(defun agent-workspace-remote-test-machine-start (&optional host)
+(defun agent-workspace-remote-test-machine-start (&optional host &rest options)
   "A new machine, once it answers over SSH.  Skips the test without Docker.
-HOST: its name for ssh, \"buildbox\" without."
+HOST: its name for ssh, \"buildbox\" without.  OPTIONS: more of docker run's."
   (agent-workspace-remote-test-machine--skip-without-docker)
   (agent-workspace-remote-test-machine--build)
   (let* ((dir (file-name-as-directory
@@ -148,7 +149,8 @@ HOST: its name for ssh, \"buildbox\" without."
                      (agent-workspace-remote-test-machine--container
                       (with-temp-buffer
                         (insert-file-contents (concat key ".pub"))
-                        (string-trim (buffer-string))))))
+                        (string-trim (buffer-string)))
+                      options)))
     (with-temp-file config
       (insert "Host " host "\n"
               "  HostName 127.0.0.1\n"
@@ -219,11 +221,14 @@ and `:log', the file with a host a line."
     (list :path (concat dir path-separator (getenv "PATH")) :log log)))
 
 (defmacro agent-workspace-remote-test-with-machine (machine &rest body)
-  "Run BODY with MACHINE bound to a machine of its own, removed after."
+  "Run BODY with MACHINE bound to a machine of its own, removed after.
+MACHINE: its variable, or (VARIABLE HOST OPTION...), as
+`agent-workspace-remote-test-machine-start' takes them."
   (declare (indent 1))
-  `(let ((,machine (agent-workspace-remote-test-machine-start)))
-     (unwind-protect (progn ,@body)
-       (agent-workspace-remote-test-machine-remove ,machine))))
+  (pcase-let ((`(,machine . ,args) (ensure-list machine)))
+    `(let ((,machine (agent-workspace-remote-test-machine-start ,@args)))
+       (unwind-protect (progn ,@body)
+         (agent-workspace-remote-test-machine-remove ,machine)))))
 
 (defun agent-workspace-remote-test-machine-exec (machine &rest command)
   "Run COMMAND on MACHINE as root, not over SSH."

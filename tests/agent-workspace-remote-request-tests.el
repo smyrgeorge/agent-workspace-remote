@@ -241,6 +241,27 @@ Asked again once the entry changes; refused, it ends with 125."
             (should (equal (plist-get (agent-workspace-remote-test-command-end job) :out) "made since"))))
       (agent-workspace-remote-test-machine-remove machine))))
 
+;; ====== ITS LIMITS ======
+
+(ert-deftest agent-workspace-remote-request/limits-not-set ()
+  "A `max_jobs' and a `max_agents' that aren't set are told from 1: 0, or empty.
+As the machine's own limit applies then."
+  (let ((project (agent-workspace-remote-test-project
+                  '(:one (:host "host-one" :labels ["heavy"]) :two (:host "host-two" :labels ["heavy"] :max_jobs 2 :max_agents 3)))))
+    (dolist (name '("one" "two")) (agent-workspace-remote-test-trust project name))
+    (cl-flet ((reply (&rest request)
+                (let ((dir (make-temp-file "ask" t)))
+                  (write-region (mapconcat (lambda (arg) (concat arg "\0")) request "") nil
+                                (expand-file-name "request" dir) nil 'silent)
+                  (should (eq t (agent-workspace-remote-request dir)))
+                  (with-temp-buffer
+                    (insert-file-contents (expand-file-name "reply" dir))
+                    (split-string (string-trim-right (buffer-string) "\n") "\n")))))
+      (should (equal (reply "machine" project "heavy") '("ok" "one" "host-one" "" "0" "")))
+      (should (equal (reply "named" project "two") '("ok" "two" "host-two" "" "2" "3")))
+      (should (equal (reply "others" project "heavy" "two") '("ok" "one host-one trusted 0 ")))
+      (should (equal (reply "copies" project "") '("ok" "one host-one trusted 0 0" "two host-two trusted 2 3"))))))
+
 ;; ====== MACHINES ======
 
 (ert-deftest agent-workspace-remote-request/machines ()

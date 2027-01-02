@@ -226,7 +226,8 @@ starts its own.
 - Jobs of several processes, which of them are left, and a machine whose network is cut are in
   `tests/agent-workspace-remote-test-jobs.el`. Programs talked to there are in
   `tests/agent-workspace-remote-test-agent.el`. Worktrees sent there and brought back, and how both sides are, in
-  `tests/agent-workspace-remote-test-worktree.el`.
+  `tests/agent-workspace-remote-test-worktree.el`. A machine whose accounts share one limit, in
+  `tests/agent-workspace-remote-test-shared.el`.
 - The container, the key and the configuration go as the tests end, passed or failed. The image
   (`agent-workspace-remote-tests`) stays, for the next run: `docker rmi agent-workspace-remote-tests` removes it.
 - Its base, `alpine:3`, comes from Docker Hub, or from another registry when that one refuses it.
