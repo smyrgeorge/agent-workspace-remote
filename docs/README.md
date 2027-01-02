@@ -7,7 +7,8 @@ over SSH, for its heavy jobs and its agents. It's being built: [what works now](
 
 - [Getting started](getting-started.md): what it needs, and installing it.
 - [A project's machines](machines.md): listing them in `crew.json`, their labels, how many jobs run at once and
-  the wait for a place, trusting them, checking what one lacks (`agent-workspace-remote check`),
+  the wait for a place, one limit for all the users of a machine, trusting them, checking what one lacks
+  (`agent-workspace-remote check`),
   `agent-workspace-remote machines`, the jobs and the copies on them.
 - [The machines' pane](machines-pane.md): `H` in the crew's app, what each machine and your computer are doing, the jobs
   there, their output, cancelling one.

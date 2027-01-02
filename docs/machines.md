@@ -68,6 +68,8 @@ agent-workspace-remote run --on heavy --project ~/projects/app --folder ~/projec
 
 A machine runs at most `max_jobs` jobs at once, 1 by default, as some test suites time what they run and fail when
 another runs beside them. The jobs of every project, crew and computer that use the machine with the same account count.
+Those of its other accounts count too once its admin has made
+[one limit for all its users](#one-limit-for-all-the-users-of-a-machine).
 
 When all the machines with the label are full, the job waits, and says who has the places:
 
@@ -94,7 +96,9 @@ agent-workspace-remote: buildbox: waiting for a place (max_jobs 1): make test (f
 ## How many agents at once
 
 A machine has at most `max_agents` agents at once, those of every project, crew and computer that use it with the same
-account. Without the key there's no limit. An agent never takes a job's place, nor a job an agent's.
+account, or with any account once its admin has made
+[one limit for all its users](#one-limit-for-all-the-users-of-a-machine). Without the key there's no limit. An agent
+never takes a job's place, nor a job an agent's.
 
 - **A full machine is passed over** for the next one with the label. When all those reached are full, the agent doesn't
   start, and says who has the places:
@@ -111,6 +115,94 @@ account. Without the key there's no limit. An agent never takes a job's place, n
 - **Projects with different limits:** each agent goes by its own project's `max_agents`, and counts those of the others.
 - **A heavy command that an agent runs itself** on the machine takes no job's place: it runs beside the machine's jobs,
   whatever `max_jobs` says.
+
+## One limit for all the users of a machine
+
+Several users, each with an account of their own on a machine, are counted apart: two with `max_jobs` 1 run two jobs at
+once. The machine's admin can have them counted together, with a folder that they share. Without it, nothing changes: a
+machine with one user needs no setup.
+
+### The admin's setup
+
+The folder is `/var/lib/agent-workspace-remote`, on macOS too, and `builders` any group that the users are in. Once, as
+root, on Linux:
+
+```sh
+groupadd builders
+usermod -aG builders maria   # each user
+install -d -m 755 /var/lib/agent-workspace-remote /var/lib/agent-workspace-remote/agents
+install -d -m 770 -g builders /var/lib/agent-workspace-remote/jobs /var/lib/agent-workspace-remote/agents/jobs
+```
+
+On macOS:
+
+```sh
+sudo dseditgroup -o create builders
+sudo dseditgroup -o edit -a maria -t user builders   # each user
+sudo install -d -m 755 /var/lib /var/lib/agent-workspace-remote /var/lib/agent-workspace-remote/agents
+sudo install -d -m 770 -g builders /var/lib/agent-workspace-remote/jobs /var/lib/agent-workspace-remote/agents/jobs
+```
+
+- **From then on** the jobs and agents of all its users take their places there. Nothing is set in a project.
+- **A user added to the group** has to log in again. The connection that the jobs share stays open for 5 minutes after
+  the last one: until it closes, they're told that they can't write in the folder.
+- **Only root writes in the top folder,** so that no user can change the limits.
+
+### Its limits
+
+The admin may set limits in `/var/lib/agent-workspace-remote/limits`, a file that every user can read (mode 644), a line
+each:
+
+```
+# The builds need 16 GB each.
+max_jobs 2
+max_agents 4
+```
+
+The file is optional, and each of the two too. They're a ceiling: the lower of it and the project's `crew.json` applies.
+
+| `limits` | `crew.json` | Applied |
+|---|---|---|
+| 2 | 4 | 2 |
+| 2 | 1 | 1 |
+| 2 | not set | 2 |
+| no value | 3 | 3 |
+| no value | not set | 1 for jobs, no limit for agents |
+
+- **A job or an agent that the machine's limit holds back** says so:
+
+  ```
+  agent-workspace-remote: buildbox: waiting for a place (max_jobs 2, the machine's limit): maria (from 2027-01-02 10:02); make test (from 2027-01-02 10:05) in /home/me/projects/app
+  ```
+
+- **A change counts at once,** for the jobs that wait too.
+- **A wrong line stops everything:** an unknown key, one that's there twice, a value that isn't a whole number above 0.
+  No job and no agent starts there until it's corrected, and the error names the file and what's wrong.
+
+### What the others see of your jobs
+
+Your account's name, whether the job runs or waits, and since when. Not its command, its folder or your computer's name.
+They can't read its output or cancel it. The [copies](run.md#the-folders-copy), the worktrees and the output stay
+in your home folder, where the other users can't read them.
+
+As before, whoever is on the machine can see a running command in the list of its processes.
+
+### What isn't counted
+
+It's a limit between colleagues, not a security barrier.
+
+- Builds started by hand over SSH, and heavy commands that an agent runs itself.
+- Users with an older version of this package: they still count in their home folder.
+- Jobs and agents that started before the folder was made.
+
+### When the folder can't be used
+
+Nothing starts on the machine then, and the error says why. It never counts in your home folder instead.
+
+- **You can't read and write in `jobs/` or `agents/jobs/`:** ask the admin to add you to the group.
+- **The machine hides its other users' processes** (`/proc` mounted with `hidepid`): their jobs would look dead. The
+  admin mounts it without, or lets the group see them with its `gid=` option.
+- **`limits` is wrong,** or you can't read it.
 
 ## Trusting a machine
 
@@ -205,11 +297,22 @@ buildbox: 1 running, 2 waiting; 1 agent
 farm: no job
 ```
 
+On a machine with [one limit for all its users](#one-limit-for-all-the-users-of-a-machine), another user's job or agent
+has only their account. When the machine has limits of its own, a line says what applies to this project:
+
+```
+buildbox: 1 running, 1 waiting; 1 agent
+  limits max_jobs 1, max_agents 2
+  runs   another user's job: maria (from 2027-01-02 10:02)
+  waits  make test (from 2027-01-02 10:05) in /home/me/projects/app
+  agent  another user's agent: maria (from 2027-01-02 09:40)
+```
+
 [The machines' pane](machines-pane.md) shows them too, in the crew's app, and cancels a job. An agent's folder is its
 project's; one that's about to start is said to be `starting`.
 
-A job that waits on several machines is listed on each. It ends with 125 when a machine wasn't listed: not reached, or
-not trusted.
+A job that waits on several machines is listed on each. It ends with 125 when a machine wasn't listed: not reached, not
+trusted, or its users' folder [can't be used](#when-the-folder-cant-be-used).
 
 ## The copies on them
 

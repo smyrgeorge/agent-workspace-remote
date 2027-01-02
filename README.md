@@ -23,7 +23,8 @@ bin/agent-workspace-remote run --on heavy -- make test
 
 A machine runs one job at a time, or as many as its `max_jobs` says, whoever's they are. The others wait for a place, in
 order ([How many jobs at once](docs/machines.md#how-many-jobs-at-once)). Its
-`max_agents` limits its agents, apart from its jobs.
+`max_agents` limits its agents, apart from its jobs. On a machine with several accounts, its admin can have
+[one limit for all its users](docs/machines.md#one-limit-for-all-the-users-of-a-machine).
 
 Each folder has a copy of its own on a machine, one job at a time in it, and `--get` brings files back from it. A job
 goes on when the connection drops, and stops on the machine when you interrupt it or it takes too long.
