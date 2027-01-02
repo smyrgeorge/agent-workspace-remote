@@ -196,7 +196,8 @@ Another user's of the machine, the account."
     (agent-workspace-remote--whose-own project job)))
 
 (defun agent-workspace-remote--whose-own (project job)
-  "Whose JOB is, one of your account's (`agent-workspace-remote--whose')."
+  "Whose JOB is, for PROJECT's crew, a job of your own account.
+As `agent-workspace-remote--whose' says it."
   (let* ((name (plist-get job :agent))
          (computer (plist-get job :computer))
          (own (agent-workspace-remote--own-p computer))
