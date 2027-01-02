@@ -154,7 +154,10 @@ still read, and why its jobs aren't."
 
 (ert-deftest agent-workspace-remote-shared-limits/hidden-processes ()
   "A machine that hides its other users' processes, which would look dead."
-  (agent-workspace-remote-test-shared--with ((machine nil "--cap-add" "SYS_ADMIN") nil maria nil)
+  ;; Where Docker uses AppArmor (Ubuntu), a container's profile denies mounts,
+  ;; and `exec --privileged' keeps that profile.
+  (agent-workspace-remote-test-shared--with
+      ((machine nil "--cap-add" "SYS_ADMIN" "--security-opt" "apparmor=unconfined") nil maria nil)
     (agent-workspace-remote-shared-limits-tests--dead machine)
     (agent-workspace-remote-test-machine-docker
      "exec" "--privileged" (plist-get machine :id) "mount" "-o" "remount,hidepid=2" "/proc")
