@@ -36,7 +36,8 @@
 ;; in a terminal a line of blocks.  Narrower than 86 columns, no bars; than
 ;; 68, a line for each machine.  Jobs: whose, what, where, for how long.
 ;; Agents: who, on which project, for how long; they have no key, as the crew's
-;; own stop them.
+;; own stop them.  Another user's, of a machine that its users share: the account
+;; alone, and no key.
 ;;
 ;; Its lines are made here, as text: a table of Agent UI's has a line between
 ;; its columns, and no row of two lines with an image.  Each is as wide as its
@@ -188,7 +189,14 @@ can take it, and is one job."
 
 (defun agent-workspace-remote--whose (project job)
   "Whose JOB is, for PROJECT's crew: \"ken\" in its colour, or \"you\".
-One of another computer's, its agent's name, or that computer's."
+One of another computer's, its agent's name, or that computer's.
+Another user's of the machine, the account."
+  (if-let* ((account (plist-get job :account)))
+      (propertize account 'help-echo (format "%s, another user of the machine" account))
+    (agent-workspace-remote--whose-own project job)))
+
+(defun agent-workspace-remote--whose-own (project job)
+  "Whose JOB is, one of your account's (`agent-workspace-remote--whose')."
   (let* ((name (plist-get job :agent))
          (computer (plist-get job :computer))
          (own (agent-workspace-remote--own-p computer))
@@ -330,16 +338,24 @@ GAP: the blanks after it, 2 if it isn't said."
 Agent workspace's count has those on machines too."
   (max 0 (- (agent-workspace-background-commands project) (agent-workspace-remote--commands-elsewhere project))))
 
+(defun agent-workspace-remote--most-jobs (row)
+  "How many jobs ROW's machine takes at once, nil for this computer.
+PROJECT's `max_jobs', or the machine's own limit if that's lower."
+  (when-let* ((machine (plist-get row :machine)))
+    (let ((limit (car (plist-get (plist-get row :reading) :limits))))
+      (agent-workspace-remote--max-jobs machine (and limit (> limit 0) limit)))))
+
 (defun agent-workspace-remote--own-jobs (project row)
   "ROW's jobs, of PROJECT's crew, in two texts: (\"3 of 3\" . \"2 waiting\").
 This computer's: the commands its agents left running, and the jobs that
-other computers have on it."
+other computers have on it.  \"?\" when they can't be known."
   (pcase-let ((`(,run . ,wait) (agent-workspace-remote--tally (plist-get (plist-get row :reading) :jobs)))
-              (machine (plist-get row :machine)))
-    (cons (if machine
-              (format "%d of %d" run (agent-workspace-remote--max-jobs machine))
-            (let ((run (+ run (agent-workspace-remote--commands-here project))))
-              (propertize (number-to-string run)
+              (most (agent-workspace-remote--most-jobs row))
+              (unlisted (plist-get (plist-get row :reading) :unlisted)))
+    (cons (cond
+           (unlisted (propertize "?" 'face 'agent-ui-warning 'help-echo unlisted))
+           (most (format "%d of %d" run most))
+           (t (propertize (number-to-string (+ run (agent-workspace-remote--commands-here project)))
                           'help-echo "What the crew's agents left running here, and wait on")))
           (if (zerop wait) "" (propertize (format "%d waiting" wait) 'face 'agent-ui-warning)))))
 
@@ -507,9 +523,8 @@ reason than its connection, that."
   "The state of JOB, PROJECT's, in words and in its face.
 \"▶ running\", \"⧗ waiting: 3 of 3 run\"."
   (let* ((row (car (plist-get job :rows)))
-         (machine (plist-get row :machine))
          (run (car (agent-workspace-remote--tally (plist-get (plist-get row :reading) :jobs))))
-         (most (and machine (agent-workspace-remote--max-jobs machine))))
+         (most (agent-workspace-remote--most-jobs row)))
     (cond ((agent-workspace-remote--cancelling-p project job) (propertize "cancelling…" 'face 'agent-ui-muted))
           ((eq (plist-get job :state) 'runs) (propertize "▶ running" 'face 'agent-ui-success))
           ;; A place is free, and it still waits: for its folder's other job.
@@ -517,8 +532,11 @@ reason than its connection, that."
           (t (propertize "⧗ waiting" 'face 'agent-ui-warning)))))
 
 (defun agent-workspace-remote--job-line (project job widths now)
-  "JOB's line, PROJECT's, in WIDTHS' columns, at NOW; it's JOB's for its keys."
-  (let ((folder (plist-get job :folder)))
+  "JOB's line, PROJECT's, in WIDTHS' columns, at NOW; it's JOB's for its keys.
+Another user's has no [Cancel]."
+  (let* ((folder (plist-get job :folder))
+         (account (plist-get job :account))
+         (command (if account "another user's job" (plist-get job :command))))
     (propertize
      (agent-workspace-remote--line
       (append (list (list (propertize (mapconcat (lambda (row) (plist-get row :name)) (plist-get job :rows) ", ")
@@ -526,7 +544,7 @@ reason than its connection, that."
                           (plist-get widths :machine)))
               (when-let* ((width (plist-get widths :for)))
                 (list (list (agent-workspace-remote--whose project job) width)))
-              (list (list (propertize (plist-get job :command) 'help-echo (plist-get job :command))
+              (list (list (propertize command 'help-echo command 'face (and account 'agent-ui-muted))
                           (plist-get widths :command)))
               (when-let* ((width (plist-get widths :folder)))
                 (list (list (propertize (file-name-nondirectory (directory-file-name folder))
@@ -534,9 +552,10 @@ reason than its connection, that."
                             width)))
               (list (list (agent-workspace-remote--time-text job now) (plist-get widths :time))
                     (list (agent-workspace-remote--state-text project job) (plist-get widths :state))
-                    (list (agent-ui-button (propertize "[Cancel]" 'face 'agent-ui-muted)
-                                           (lambda () (agent-workspace-remote--job-cancel project job))
-                                           "RET: cancel this job, asked first (x)")
+                    (list (unless account
+                            (agent-ui-button (propertize "[Cancel]" 'face 'agent-ui-muted)
+                                             (lambda () (agent-workspace-remote--job-cancel project job))
+                                             "RET: cancel this job, asked first (x)"))
                           8 0))))
      'agent-workspace-remote-job job)))
 
@@ -572,20 +591,23 @@ WIDTH columns, each cut to them."
 (defun agent-workspace-remote--agent-line (project agent widths now)
   "AGENT's line, on one of PROJECT's machines, in WIDTHS' columns, at NOW."
   (let* ((folder (plist-get agent :folder))
+         (account (plist-get agent :account))
          (row (car (plist-get agent :rows)))
          (own (equal (file-name-as-directory folder) (file-name-as-directory (expand-file-name project)))))
     (agent-workspace-remote--line
      (list (list (propertize (plist-get row :name) 'face 'bold) (plist-get widths :machine))
            ;; Another project's may have the name of one here.  Without a name,
            ;; it's one that you started yourself: its command.
-           (list (cond ((not (plist-get agent :agent)) (plist-get agent :command))
+           (list (cond (account (agent-workspace-remote--whose project agent))
+                       ((not (plist-get agent :agent)) (plist-get agent :command))
                        (own (agent-workspace-remote--whose project agent))
                        (t (plist-get agent :agent)))
                  (plist-get widths :agent))
-           (list (propertize (concat (file-name-nondirectory (directory-file-name folder))
-                                     (unless (agent-workspace-remote--own-p (plist-get agent :computer))
-                                       (concat ", on " (car (split-string (plist-get agent :computer) "\\.")))))
-                             'face 'agent-ui-muted 'help-echo folder)
+           (list (unless account
+                   (propertize (concat (file-name-nondirectory (directory-file-name folder))
+                                       (unless (agent-workspace-remote--own-p (plist-get agent :computer))
+                                         (concat ", on " (car (split-string (plist-get agent :computer) "\\.")))))
+                               'face 'agent-ui-muted 'help-echo folder))
                  (plist-get widths :project))
            (list (agent-workspace-remote--time-text agent now) (plist-get widths :time))
            (list (if (eq (plist-get agent :state) 'runs)
@@ -639,7 +661,8 @@ WIDTH columns, each cut to them."
        (mapcar (lambda (problem) (text problem 'agent-ui-warning)) problems)
        (when (and (cdr rows) (not (bound-and-true-p server-process)))
          (list (text "The remote machines are read through this Emacs's server: M-x server-start" 'agent-ui-warning)))
-       (when jobs
+       ;; Another user's has no key.
+       (when (seq-some (lambda (job) (not (plist-get job :account))) jobs)
          (list (text "RET a job's output · x cancel it" 'agent-ui-muted)))))))
 
 ;; ====== SHOWN ======
@@ -673,10 +696,14 @@ In their pane on a crew's stage.")
   (or (agent-workspace-project) (user-error "Not in a crew's machines' pane")))
 
 (defun agent-workspace-remote--job-at ()
-  "The job on the line at point in the machines' pane; a user error if none."
-  (let ((at (text-property-not-all (line-beginning-position) (line-end-position) 'agent-workspace-remote-job nil)))
-    (or (and at (get-text-property at 'agent-workspace-remote-job))
-        (user-error "No job on this line"))))
+  "The job on the line at point in the machines' pane.
+A user error if there's none, or if it's another user's of the machine."
+  (let* ((at (text-property-not-all (line-beginning-position) (line-end-position) 'agent-workspace-remote-job nil))
+         (job (or (and at (get-text-property at 'agent-workspace-remote-job))
+                  (user-error "No job on this line"))))
+    (when-let* ((account (plist-get job :account)))
+      (user-error "It's another user's job, %s's: only they can read or cancel it" account))
+    job))
 
 (defun agent-workspace-remote--job-text (project job)
   "JOB of PROJECT's machines in words: \"make test, for ken on atlas\"."

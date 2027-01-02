@@ -137,5 +137,10 @@ Each has a check of its own for what it lists: a command's name, a path."
                  "host h, labels linux and heavy, max_jobs 1, max_agents 2, timeout_minutes 30"))
   (should (equal (agent-workspace-remote--machine-text '(:name "b" :host "h")) "host h, no label")))
 
+(ert-deftest agent-workspace-remote-machines/max-jobs ()
+  "The lower of the project's and the machine's own limit, 1 without either."
+  (pcase-dolist (`(,own ,limit ,most) '((4 2 2) (1 2 1) (nil 2 2) (3 nil 3) (nil nil 1)))
+    (should (= most (agent-workspace-remote--max-jobs (list :name "b" :max-jobs own) limit)))))
+
 (provide 'agent-workspace-remote-machines-tests)
 ;;; agent-workspace-remote-machines-tests.el ends here

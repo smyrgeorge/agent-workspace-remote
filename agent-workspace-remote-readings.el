@@ -112,8 +112,14 @@ A plist, changed in place:
 Or the agent, after \"agent\": its :folder is its project's.
 A plist: :state (`runs' or `waits', an agent's `runs' or `starts'),
 :since (nil: not known), :id, :command, :computer, :folder and :agent (nil:
-a person's)."
+a person's).  Another user's, of the machine's, has its :account, and no
+word of the others."
   (pcase (split-string text "\t")
+    (`(,state ,seconds ,id ,_ "" "" "" ,account)
+     (when-let* ((job (and (not (string-empty-p account))
+                           (agent-workspace-remote--job-read
+                            (string-join (list state seconds id "" "" "" "") "\t") now))))
+       (append (list :account account) job)))
     (`(,state ,seconds ,id ,command ,computer ,folder ,agent)
      (when (and (member state '("runs" "waits" "starts")) (string-match-p "\\`[A-Za-z0-9]+\\'" id))
        (list :id id :state (intern state)
@@ -126,8 +132,10 @@ a person's)."
 (defun agent-workspace-remote--reading-line (reading key text now)
   "READING with what `watch' said of KEY, TEXT, at NOW: another plist.
 :system (\"Linux\"), :cores, :cpu (%), :load, :memory (USED TOTAL) and
-:disk (USED FREE), in KB, :jobs and :agents.  What isn't as it should be is left
-out: a machine's text is whoever's runs there."
+:disk (USED FREE), in KB, :jobs and :agents; :limits (JOBS AGENTS), the
+machine's own, 0 for none; :unlisted, why its jobs and agents aren't
+known.  What isn't as it should be is left out: a machine's text is
+whoever's runs there."
   (pcase key
     ("system" (plist-put reading :system (truncate-string-to-width text 12)))
     ((or "cores" "cpu" "load")
@@ -139,6 +147,9 @@ out: a machine's text is whoever's runs there."
        (if (and numbers (> (+ (car numbers) (cadr numbers)) 0) (or (equal key "disk") (> (cadr numbers) 0)))
            (plist-put reading (intern (concat ":" key)) numbers)
          reading)))
+    ("limits"
+     (if-let* ((limits (agent-workspace-remote--numbers text 2))) (plist-put reading :limits limits) reading))
+    ("unlisted" (plist-put reading :unlisted text))
     ((or "job" "agent")
      (let ((list (if (equal key "job") :jobs :agents)))
        (if-let* ((job (agent-workspace-remote--job-read text now)))

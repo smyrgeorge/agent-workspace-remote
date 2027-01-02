@@ -94,6 +94,24 @@ A reading every half second.  Nothing is read any more after it."
       ;; 5 minutes later, half of them is empty.
       (should (equal (seq-drop (agent-workspace-remote--history-slots history 'cpu 1295 10) 5) (make-list 5 nil))))))
 
+(ert-deftest agent-workspace-remote-readings/a-shared-machine ()
+  "Another user's job has its account; the admin's limits, and why none is known."
+  (let ((reading (list :system nil)))
+    (pcase-dolist (`(,key . ,text) '(("limits" . "2 0") ("limits" . "two")
+                                     ("job" . "runs\t5\tab12\tmaria (from 2026-12-29 08:00)\t\t\t\tmaria")
+                                     ("agent" . "starts\t5\tcd34\tmaria (from 2026-12-29 08:00)\t\t\t\tmaria")
+                                     ;; Not ours.
+                                     ("job" . "runs\t5\tef56\tmaria\t\t\t\t") ("job" . "runs\t5\t../x\tmaria\t\t\t\tmaria")
+                                     ("unlisted" . "the folder can't be used")))
+      (setq reading (agent-workspace-remote--reading-line reading key text 1000)))
+    (should (equal (plist-get reading :limits) '(2 0)))
+    (should (equal (plist-get reading :unlisted) "the folder can't be used"))
+    (cl-loop for (key id state) in '((:jobs "ab12" runs) (:agents "cd34" starts))
+             for list = (plist-get reading key)
+             do (should (= 1 (length list)))
+             do (should (equal (list "maria" id state 995 nil)
+                               (mapcar (lambda (key) (plist-get (car list) key)) '(:account :id :state :since :agent)))))))
+
 ;; ====== THIS COMPUTER ======
 
 (ert-deftest agent-workspace-remote-readings/this-computer ()

@@ -173,10 +173,13 @@ would fail, or pass, for no reason of its own."
    project :send #'agent-workspace-remote--path-p
    "crew.json: the remote send isn't a list of paths, [\".deps\"]"))
 
-(defun agent-workspace-remote--max-jobs (machine)
+(defun agent-workspace-remote--max-jobs (machine &optional limit)
   "How many jobs MACHINE takes at once: its `max_jobs', or 1.
-Some test suites time what they run, and miss beside another."
-  (or (plist-get machine :max-jobs) 1))
+Some test suites time what they run, and miss beside another.
+LIMIT, the machine's own, which its admin set (nil: none): no more than
+that, and as many without a `max_jobs'."
+  (let ((most (plist-get machine :max-jobs)))
+    (if (and most limit) (min most limit) (or most limit 1))))
 
 (defun agent-workspace-remote--labelled (machines label)
   "Those of MACHINES with LABEL; LABEL nil or empty: all."

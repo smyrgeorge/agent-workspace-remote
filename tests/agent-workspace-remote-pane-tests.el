@@ -157,6 +157,47 @@ JOBS: (ID STATE AGE COMMAND AGENT) each, of this computer."
         (dolist (line (split-string (agent-workspace-remote-test-pane--draw width) "\n"))
           (should (<= (string-width line) width)))))))
 
+(ert-deftest agent-workspace-remote-pane/another-user ()
+  "Another user's job and agent: the account alone, no folder, and no key.
+The places are of the lower limit, the machine's here."
+  (let* ((rows (agent-workspace-remote-test-pane--rows))
+         (reading (plist-get (nth 1 rows) :reading))
+         (now (float-time))
+         (theirs (list :account "maria" :since (- now 252) :command "maria" :computer "" :folder "" :agent nil)))
+    (plist-put reading :limits '(2 4))
+    (plist-put reading :jobs (append (plist-get reading :jobs) (list (append '(:id "m1" :state runs) theirs))))
+    (plist-put reading :agents (list (append '(:id "m2" :state runs) theirs)))
+    (agent-workspace-remote-test-pane--with rows
+      (let ((text (agent-workspace-remote-test-pane--draw 110)))
+        (agent-workspace-remote-test-pane--has
+         text "buildbox .* 2 of 2 " "heavy .* 0 of 3 " "Jobs · 2 on remote machines, 1 waiting"
+         "buildbox +maria +another user's job +4m 12s +▶ running *│?\n" "sam +make lint .*⧗ waiting: 2 of 2 run +\\[Cancel\\]"
+         "Agents · 1 on remote machines" "buildbox +maria +4m 12s +▶ running" "RET a job's output")
+        (with-temp-buffer
+          (insert text)
+          (goto-char (point-min))
+          (search-forward "another user's job")
+          (cl-letf (((symbol-function 'agent-workspace-project) (lambda (&rest _) agent-workspace-remote-test-pane--project)))
+            (dolist (command '(agent-workspace-remote-job-output agent-workspace-remote-job-cancel))
+              (should (string-match-p "another user.s job, maria.s" (cadr (should-error (call-interactively command)
+                                                                                         :type 'user-error))))))))
+      (dolist (width '(200 86 70 50 40))
+        (dolist (line (split-string (agent-workspace-remote-test-pane--draw width) "\n"))
+          (should (<= (string-width line) width)))))))
+
+(ert-deftest agent-workspace-remote-pane/unlisted ()
+  "Jobs that can't be counted are \"?\", with why, beside the machine's figures."
+  (let ((rows (agent-workspace-remote-test-pane--rows)))
+    (plist-put (plist-get (nth 2 rows) :reading) :jobs nil)
+    (plist-put (plist-get (nth 2 rows) :reading) :unlisted "the folder can't be used")
+    (agent-workspace-remote-test-pane--with rows
+      (dolist (width '(110 60))
+        (let* ((text (agent-workspace-remote-test-pane--draw width))
+               (at (string-search "?" text)))
+          (agent-workspace-remote-test-pane--has text "heavy .* 5% .* 10% .*\\?")
+          (should (equal "the folder can't be used" (get-text-property at 'help-echo text)))
+          (should (memq 'agent-ui-warning (agent-workspace-remote-test-pane--face text "?"))))))))
+
 (ert-deftest agent-workspace-remote-pane/widths ()
   "Whatever the width, no line is wider, in a terminal or with images."
   (agent-workspace-remote-test-pane--with (agent-workspace-remote-test-pane--rows)
